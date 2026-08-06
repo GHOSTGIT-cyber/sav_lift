@@ -27,6 +27,19 @@
         <env name="DB_DATABASE" value=":memory:"/>
         <env name="DB_URL" value=""/>
         <env name="MAIL_MAILER" value="array"/>
+        <!--
+            La suite de tests ne doit JAMAIS toucher au monde réel, quoi que
+            contienne le .env de la machine qui la lance. Sans ces lignes, un
+            poste où la vraie clé IA est renseignée fait partir de vrais appels
+            HTTP chez le fournisseur — et brûle un quota gratuit plafonné à la
+            journée. Les tests qui ont besoin d'une IA la simulent (Http::fake)
+            et posent la config eux-mêmes.
+        -->
+        <env name="SAV_IA_CLE" value=""/>
+        <env name="OPENROUTER_API_KEY" value=""/>
+        <env name="GROQ_API_KEY" value=""/>
+        <env name="IMAP_PASSWORD" value=""/>
+        <env name="SAV_ENVOI_ACTIF" value="false"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="array"/>
         <env name="PULSE_ENABLED" value="false"/>

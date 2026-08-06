@@ -24,6 +24,7 @@ final readonly class MailEntrant
 {
     /**
      * @param  list<string>  $references
+     * @param  list<string>  $participants  Toutes les adresses en `To` et `Cc`.
      * @param  list<Attachment>  $piecesJointes
      */
     public function __construct(
@@ -33,6 +34,7 @@ final readonly class MailEntrant
         public string $fromEmail,
         public ?string $fromName,
         public ?string $toEmail,
+        public array $participants,
         public ?string $subject,
         public ?string $bodyText,
         public ?string $bodyHtml,
@@ -55,6 +57,10 @@ final readonly class MailEntrant
             // l'extension PHP `imap`, la librairie les laisse encodés.
             fromName: EnteteMime::decoder($de?->personal),
             toEmail: Str::lower(self::adresse($mail, 'to')?->mail ?? '') ?: null,
+            // `To` ET `Cc`, en entier : quand un collègue répond au client en
+            // nous mettant en copie, le client est là-dedans — et nulle part
+            // ailleurs dans le message.
+            participants: self::adresses($mail, 'to', 'cc'),
             subject: EnteteMime::decoder(self::entete($mail, 'subject')),
             bodyText: $mail->hasTextBody() ? $mail->getTextBody() : null,
             bodyHtml: $mail->hasHTMLBody() ? $mail->getHTMLBody() : null,
@@ -119,6 +125,33 @@ final readonly class MailEntrant
         $valeur = $mail->getHeader()?->get($entete)->first();
 
         return $valeur instanceof Address && $valeur->mail !== '' ? $valeur : null;
+    }
+
+    /**
+     * Toutes les adresses portées par ces en-têtes, en minuscules et sans
+     * doublon, dans l'ordre où elles apparaissent — le premier destinataire
+     * d'un `To` est presque toujours le vrai destinataire du message.
+     *
+     * @return list<string>
+     */
+    private static function adresses(MailImap $mail, string ...$entetes): array
+    {
+        $entete = $mail->getHeader();
+        $adresses = [];
+
+        foreach ($entetes as $nom) {
+            if ($entete === null || ! $entete->has($nom)) {
+                continue;
+            }
+
+            foreach ($entete->get($nom)->all() as $valeur) {
+                if ($valeur instanceof Address && $valeur->mail !== '') {
+                    $adresses[] = Str::lower($valeur->mail);
+                }
+            }
+        }
+
+        return array_values(array_unique($adresses));
     }
 
     private static function entete(MailImap $mail, string $nom): ?string

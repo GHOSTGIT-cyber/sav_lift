@@ -23,6 +23,10 @@ class Message extends Model
         'from_email',
         'from_name',
         'to_email',
+        // Toutes les adresses en `To` et `Cc`, séparées par des virgules :
+        // c'est là qu'on retrouve le client quand c'est un collègue qui écrit
+        // (voir App\Services\Dossier\IdentifieClient).
+        'participants',
         'subject',
         'body_text',
         'body_html',

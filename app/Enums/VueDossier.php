@@ -4,6 +4,7 @@ namespace App\Enums;
 
 use App\Models\Cas;
 use App\Services\Dossier\RegleCompletude;
+// CategorieDossier vit dans ce même namespace ; l'import est implicite.
 use Filament\Support\Contracts\HasColor;
 use Filament\Support\Contracts\HasLabel;
 use Illuminate\Database\Eloquent\Builder;
@@ -74,6 +75,10 @@ enum VueDossier: string implements HasColor, HasLabel
     public static function de(Cas $cas): self
     {
         return match (true) {
+            // Un dossier hors SAV n'attend aucun geste : il sort des files par
+            // le bas, sans disparaître. Une étiquette d'expédition n'a pas à
+            // figurer parmi les demandes clients en attente de photos.
+            ! $cas->categorieEffective()->suivie() => self::Clos,
             $cas->statut === StatutCas::Clos => self::Clos,
             in_array($cas->statut, [StatutCas::Atelier, StatutCas::Pret], true) => self::Atelier,
             in_array($cas->statut, [StatutCas::EnvoyeLift, StatutCas::AttenteLift], true) => self::ChezLift,
@@ -96,13 +101,64 @@ enum VueDossier: string implements HasColor, HasLabel
     {
         $enCours = [StatutCas::Nouveau, StatutCas::AttenteClient];
 
+        $suivi = fn (Builder $q): Builder => $q->whereNot(self::horsSav(...));
+
         return match ($this) {
-            self::AComplete => $query->whereIn('statut', $enCours)->where('complet', false),
-            self::AValider => $query->whereIn('statut', $enCours)->where('complet', true),
-            self::ChezLift => $query->whereIn('statut', [StatutCas::EnvoyeLift, StatutCas::AttenteLift]),
-            self::Atelier => $query->whereIn('statut', [StatutCas::Atelier, StatutCas::Pret]),
-            self::Clos => $query->where('statut', StatutCas::Clos),
+            self::AComplete => $suivi($query)->whereIn('statut', $enCours)->where('complet', false),
+            self::AValider => $suivi($query)->whereIn('statut', $enCours)->where('complet', true),
+            self::ChezLift => $suivi($query)->whereIn('statut', [StatutCas::EnvoyeLift, StatutCas::AttenteLift]),
+            self::Atelier => $suivi($query)->whereIn('statut', [StatutCas::Atelier, StatutCas::Pret]),
+            self::Clos => $query->where(
+                fn (Builder $w): Builder => $w->where('statut', StatutCas::Clos)->orWhere(self::horsSav(...)),
+            ),
         };
+    }
+
+    /**
+     * Le pendant SQL de « CategorieDossier::de() vaut HorsSav ».
+     *
+     * Deux façons de l'être : classé à la main, ou présumé — un dossier dont le
+     * « client » est Lift et qui ne porte aucun n° de ticket est une
+     * notification orpheline, pas une demande.
+     *
+     * Ce miroir doit rester exact : `de()` et `filtrer()` sont comparées sur
+     * toutes les combinaisons par VueDossierTest. Un écart, et les compteurs
+     * des onglets cessent de correspondre à ce que la liste affiche.
+     *
+     * @param  Builder<Cas>  $query
+     */
+    private static function horsSav(Builder $query): void
+    {
+        $partenaires = array_filter(array_map(
+            fn ($d): string => mb_strtolower(trim((string) $d)),
+            (array) config('sav.expediteurs_partenaires', []),
+        ));
+
+        // Attention à la logique à trois valeurs de SQL : `categorie = 'x'`
+        // vaut NULL — et non false — sur une colonne nulle, et ce NULL survit
+        // au OR puis fait échouer le NOT de `filtrer()`. Chaque comparaison
+        // portant sur une colonne nullable est donc rendue insensible au NULL.
+        $query
+            ->where(fn (Builder $q): Builder => $q
+                ->whereNotNull('categorie')
+                ->where('categorie', CategorieDossier::HorsSav->value))
+            ->orWhere(function (Builder $presume) use ($partenaires): void {
+                if ($partenaires === []) {
+                    // Aucun partenaire configuré : la présomption ne peut jouer.
+                    $presume->whereRaw('1 = 0');
+
+                    return;
+                }
+
+                $presume
+                    ->whereNull('categorie')
+                    ->where(fn (Builder $t): Builder => $t->whereNull('ticket_lift')->orWhere('ticket_lift', ''))
+                    ->where(function (Builder $client) use ($partenaires): void {
+                        foreach ($partenaires as $domaine) {
+                            $client->orWhereRaw("lower(coalesce(client_email, '')) like ?", ['%'.$domaine.'%']);
+                        }
+                    });
+            });
     }
 
     /**
@@ -118,7 +174,9 @@ enum VueDossier: string implements HasColor, HasLabel
             self::Atelier => $cas->statut === StatutCas::Pret
                 ? 'Prévenir le client : son matériel est prêt.'
                 : 'Diagnostic / réparation en cours à l\'atelier.',
-            self::Clos => 'Dossier clos. Rien à faire.',
+            self::Clos => $cas->categorieEffective()->suivie()
+                ? 'Dossier clos. Rien à faire.'
+                : 'Classé hors SAV. Rien à faire — reclassez-le s\'il s\'agit bien d\'une demande.',
         };
     }
 

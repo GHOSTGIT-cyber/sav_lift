@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Cas\Tables;
 
+use App\Enums\CategorieDossier;
 use App\Enums\StatutCas;
 use App\Enums\VueDossier;
 use App\Filament\Resources\Cas\CasResource;
@@ -10,9 +11,11 @@ use App\Services\Dossier\RegleCompletude;
 use App\Services\Ia\ExtractionException;
 use App\Services\Ia\RedacteurLift;
 use Filament\Actions\Action;
+use Filament\Actions\BulkAction;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
+use Filament\Forms\Components\Select;
 use Filament\Notifications\Notification;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\IconColumn;
@@ -21,6 +24,7 @@ use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use Livewire\Component;
 
 class CasTable
@@ -46,6 +50,15 @@ class CasTable
                     ->searchable(['client_nom', 'client_email'])
                     ->sortable()
                     ->placeholder('—'),
+                // La nature de la demande, lisible d'un coup d'œil : c'est elle
+                // qui dit qui doit s'en occuper. Grisée tant qu'elle est
+                // présumée, pleine dès qu'un humain a tranché.
+                TextColumn::make('categorie')
+                    ->label('Nature')
+                    ->state(fn (Cas $record): CategorieDossier => $record->categorieEffective())
+                    ->badge()
+                    ->description(fn (Cas $record): ?string => $record->categorie === null ? 'présumée' : null),
+
                 TextColumn::make('produit')
                     ->label('Produit')
                     ->description(fn (Cas $record): ?string => $record->modele)
@@ -117,6 +130,13 @@ class CasTable
                     ->label('Urgents seulement')
                     ->query(fn (Builder $query): Builder => $query->where('urgent', true))
                     ->toggle(),
+                SelectFilter::make('categorie')
+                    ->label('Nature')
+                    ->options(CategorieDossier::class),
+                Filter::make('a_classer')
+                    ->label('À classer (nature présumée)')
+                    ->query(fn (Builder $query): Builder => $query->whereNull('categorie'))
+                    ->toggle(),
                 SelectFilter::make('statut')
                     ->label('Statut interne')
                     ->options(StatutCas::class),
@@ -127,11 +147,37 @@ class CasTable
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
+                    static::classer(),
                     DeleteBulkAction::make(),
                 ]),
             ])
             ->emptyStateHeading('Aucun dossier dans cette vue')
             ->emptyStateDescription('Les dossiers arrivent par mail sur '.config('sav.mailbox').'.');
+    }
+
+    /**
+     * Classer plusieurs dossiers d'un coup.
+     *
+     * Indispensable à la reprise : la boîte arrive avec des dizaines de mails
+     * qui ne sont pas des demandes SAV. Les passer un par un serait dissuasif,
+     * et un tri qu'on ne fait pas est un tri qui n'existe pas.
+     */
+    private static function classer(): BulkAction
+    {
+        return BulkAction::make('classer')
+            ->label('Classer ces dossiers')
+            ->icon(Heroicon::OutlinedTag)
+            ->schema([
+                Select::make('categorie')
+                    ->label('Nature de la demande')
+                    ->options(CategorieDossier::class)
+                    ->required()
+                    ->helperText('« Hors SAV » sort le dossier des files sans le supprimer.'),
+            ])
+            ->action(fn (Collection $records, array $data) => $records->each(
+                fn (Cas $cas) => $cas->forceFill(['categorie' => $data['categorie']])->save(),
+            ))
+            ->deselectRecordsAfterCompletion();
     }
 
     /**

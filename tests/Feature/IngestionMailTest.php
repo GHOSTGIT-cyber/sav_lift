@@ -84,7 +84,15 @@ class IngestionMailTest extends TestCase
     public function test_les_references_annuelles_s_incrementent(): void
     {
         $this->ingerer(Eml::make());
-        $this->ingerer(Eml::make()->entete('Message-ID', '<demande-2@example.test>'));
+
+        // Un autre expéditeur : sans quoi le regroupement par expéditeur
+        // rattacherait ce mail au premier dossier, et il n'y aurait rien à
+        // incrémenter (voir test_un_meme_objet_du_meme_expediteur_rejoint_le_dossier).
+        $this->ingerer(
+            Eml::make()
+                ->entete('Message-ID', '<demande-2@example.test>')
+                ->entete('From', 'Marc Leroy <marc@example.test>'),
+        );
 
         $this->assertSame(
             ['SAV-2026-0001', 'SAV-2026-0002'],
@@ -247,13 +255,281 @@ class IngestionMailTest extends TestCase
         $this->assertSame(1, Cas::count());
     }
 
-    public function test_un_mail_sans_lien_de_fil_ouvre_un_second_dossier(): void
+    public function test_un_mail_sans_lien_de_fil_ni_repere_commun_ouvre_un_second_dossier(): void
     {
         $this->ingerer(Eml::make());
-        $this->ingerer(Eml::make()->entete('Message-ID', '<autre@example.test>'));
+        $this->ingerer(
+            Eml::make()
+                ->entete('Message-ID', '<autre@example.test>')
+                ->entete('From', 'Marc Leroy <marc@example.test>'),
+        );
 
         $this->assertSame(2, Cas::count());
         Mail::assertSentCount(2);
+    }
+
+    // ------------------------------------------ Regroupement par expéditeur
+
+    /**
+     * Le cas qui fragmentait les dossiers en production : un téléphone envoie
+     * les photos une par une, sans fil et sans objet. Chacune ouvrait son
+     * dossier, si bien que l'étiquette MHS et les photos du défaut finissaient
+     * dans deux dossiers distincts — dont aucun n'était complet.
+     */
+    public function test_un_mail_sans_objet_du_meme_expediteur_rejoint_le_dossier_en_cours(): void
+    {
+        $this->ingerer(Eml::make());
+
+        $resultat = $this->ingerer(
+            Eml::make()
+                ->entete('Message-ID', '<photo-1@example.test>')
+                ->entete('Date', 'Fri, 10 Jul 2026 10:05:00 +0200')
+                ->sansEntete('Subject')
+                ->texte('')
+                ->pieceJointe('PHOTO-2026-07-10.jpg', 'binaire', 'image/jpeg'),
+        );
+
+        $this->assertSame(ResultatIngestion::Rattache, $resultat);
+        $this->assertSame(1, Cas::count());
+        $this->assertSame(1, Cas::sole()->pieceJointes()->count());
+    }
+
+    public function test_un_mail_sans_objet_trop_tardif_ouvre_un_dossier(): void
+    {
+        $this->ingerer(Eml::make());
+
+        $resultat = $this->ingerer(
+            Eml::make()
+                ->entete('Message-ID', '<photo-tardive@example.test>')
+                ->entete('Date', 'Mon, 13 Jul 2026 10:00:00 +0200')
+                ->sansEntete('Subject'),
+        );
+
+        $this->assertSame(ResultatIngestion::NouveauDossier, $resultat);
+        $this->assertSame(2, Cas::count());
+    }
+
+    public function test_un_meme_objet_du_meme_expediteur_rejoint_le_dossier(): void
+    {
+        $this->ingerer(Eml::make());
+
+        $resultat = $this->ingerer(
+            Eml::make()
+                ->entete('Message-ID', '<transfert@example.test>')
+                ->entete('Subject', 'TR: Batterie qui ne charge plus')
+                ->entete('Date', 'Mon, 20 Jul 2026 09:00:00 +0200'),
+        );
+
+        $this->assertSame(ResultatIngestion::Rattache, $resultat);
+        $this->assertSame(1, Cas::count());
+    }
+
+    /** Deux clients qui écrivent le même objet ne parlent pas du même dossier. */
+    public function test_un_meme_objet_d_un_autre_expediteur_ouvre_un_dossier(): void
+    {
+        $this->ingerer(Eml::make());
+
+        $resultat = $this->ingerer(
+            Eml::make()
+                ->entete('Message-ID', '<homonyme@example.test>')
+                ->entete('From', 'Marc Leroy <marc@example.test>')
+                ->entete('Date', 'Fri, 10 Jul 2026 10:05:00 +0200'),
+        );
+
+        $this->assertSame(ResultatIngestion::NouveauDossier, $resultat);
+        $this->assertSame(2, Cas::count());
+    }
+
+    /** Un objet neuf est une demande neuve : il ne tombe pas sur le repli « rafale ». */
+    public function test_un_objet_inconnu_du_meme_expediteur_ouvre_un_dossier(): void
+    {
+        $this->ingerer(Eml::make());
+
+        $resultat = $this->ingerer(
+            Eml::make()
+                ->entete('Message-ID', '<seconde-panne@example.test>')
+                ->entete('Subject', 'Ma telecommande ne s\'appaire plus')
+                ->entete('Date', 'Fri, 10 Jul 2026 10:05:00 +0200'),
+        );
+
+        $this->assertSame(ResultatIngestion::NouveauDossier, $resultat);
+        $this->assertSame(2, Cas::count());
+    }
+
+    public function test_un_dossier_clos_n_est_pas_rouvert_par_une_photo(): void
+    {
+        $this->ingerer(Eml::make());
+        Cas::sole()->forceFill(['statut' => StatutCas::Clos])->save();
+
+        $resultat = $this->ingerer(
+            Eml::make()
+                ->entete('Message-ID', '<photo-apres-cloture@example.test>')
+                ->entete('Date', 'Fri, 10 Jul 2026 10:05:00 +0200')
+                ->sansEntete('Subject'),
+        );
+
+        $this->assertSame(ResultatIngestion::NouveauDossier, $resultat);
+        $this->assertSame(2, Cas::count());
+    }
+
+    /**
+     * Le bug observé sur la vraie boîte : les treize accusés de Zendesk portent
+     * TOUS l'objet « Lift Foils - We Received Your Request ». Le repli par
+     * sujet les collait au premier dossier venu — un seul dossier avait fini
+     * par avaler douze n° de ticket, et onze étaient perdus.
+     */
+    public function test_deux_accuses_zendesk_ouvrent_deux_dossiers_distincts(): void
+    {
+        $accuse = fn (string $id, string $ticket): Eml => Eml::make()
+            ->entete('From', 'Lift Foils <support@liftsupport.zendesk.com>')
+            ->entete('Message-ID', $id)
+            ->entete('Subject', 'Lift Foils - We Received Your Request')
+            ->entete('Date', 'Fri, 10 Jul 2026 10:05:00 +0200')
+            ->texte("Your request has been received and assigned Ticket #{$ticket}.");
+
+        $this->ingerer($accuse('<ack-1@zendesk.com>', '89831'));
+        $resultat = $this->ingerer($accuse('<ack-2@zendesk.com>', '89911'));
+
+        $this->assertSame(ResultatIngestion::NouveauDossier, $resultat);
+        $this->assertSame(
+            ['89831', '89911'],
+            Cas::orderBy('id')->pluck('ticket_lift')->all(),
+        );
+    }
+
+    /** Un n° de ticket connu retrouve toujours son dossier, quel que soit l'objet. */
+    public function test_un_ticket_connu_retrouve_son_dossier(): void
+    {
+        $this->ingerer(
+            Eml::make()
+                ->entete('From', 'Lift Foils <support@liftsupport.zendesk.com>')
+                ->entete('Message-ID', '<ack@zendesk.com>')
+                ->entete('Subject', 'Lift Foils - We Received Your Request')
+                ->texte('Your request has been received and assigned Ticket #89931.'),
+        );
+
+        $resultat = $this->ingerer(
+            Eml::make()
+                ->entete('From', 'Lift Foils <support@liftsupport.zendesk.com>')
+                ->entete('Message-ID', '<maj@zendesk.com>')
+                ->entete('Subject', '[Lift Foils] Ticket #89931 - screw inserts - Solved')
+                ->entete('Date', 'Fri, 10 Jul 2026 11:00:00 +0200')
+                ->texte('Your support ticket has been solved.'),
+        );
+
+        $this->assertSame(ResultatIngestion::Rattache, $resultat);
+        $this->assertSame(1, Cas::count());
+    }
+
+    // ------------------------------------------------ Expéditeurs de la maison
+
+    /**
+     * L'équipe met sav@ en copie depuis ses mails perso. Inscrire le collègue
+     * comme client, c'est lui réclamer sa propre facture — et lui envoyer les
+     * mails destinés au client.
+     */
+    public function test_un_expediteur_interne_ne_devient_pas_le_client(): void
+    {
+        config()->set('sav.expediteurs_internes', ['slkingenierie.com']);
+
+        $this->ingerer(
+            Eml::make()
+                ->entete('From', 'Stan Koziello <skoziello@slkingenierie.com>')
+                ->entete('Subject', 'Mateo sav'),
+        );
+
+        $cas = Cas::sole();
+
+        $this->assertNull($cas->client_email);
+        $this->assertNull($cas->client_nom);
+        Mail::assertNothingSent();
+    }
+
+    /**
+     * Le cas le plus fréquent en production : Anna répond au client depuis sa
+     * propre boîte et met sav@ en copie. Le client est dans le `To`, et nulle
+     * part ailleurs.
+     */
+    public function test_le_client_est_retrouve_dans_les_destinataires(): void
+    {
+        config()->set('sav.expediteurs_internes', ['efoilcotedazur.com']);
+
+        $this->ingerer(
+            Eml::make()
+                ->entete('From', 'Anna <contact@efoilcotedazur.com>')
+                ->entete('To', 'alain@example.test')
+                ->entete('Cc', 'sav@liftfoils.fr, Stan <skoziello@slkingenierie.com>')
+                ->entete('Subject', 'RE: Problème avec une batterie'),
+        );
+
+        $this->assertSame('alain@example.test', Cas::sole()->client_email);
+    }
+
+    /** Ni la boîte SAV ni un partenaire ne peuvent être pris pour le client. */
+    public function test_la_boite_sav_et_lift_ne_sont_jamais_le_client(): void
+    {
+        config()->set('sav.expediteurs_internes', ['efoilcotedazur.com']);
+
+        $this->ingerer(
+            Eml::make()
+                ->entete('From', 'Anna <contact@efoilcotedazur.com>')
+                ->entete('To', 'sav@liftfoils.fr')
+                ->entete('Cc', 'help@liftfoils.com')
+                ->entete('Subject', 'Etiquette à imprimer'),
+        );
+
+        $this->assertNull(Cas::sole()->client_email);
+    }
+
+    /** Un dossier ouvert par un collègue retrouve son client dès qu'il se manifeste. */
+    public function test_le_client_est_complete_quand_il_repond(): void
+    {
+        config()->set('sav.expediteurs_internes', ['slkingenierie.com']);
+
+        $this->ingerer(
+            Eml::make()
+                ->entete('From', 'Stan <skoziello@slkingenierie.com>')
+                ->entete('Message-ID', '<consigne@slk.test>')
+                ->entete('Subject', 'Parodi — inserts'),
+        );
+
+        $this->assertNull(Cas::sole()->client_email);
+
+        $this->ingerer(
+            Eml::make()
+                ->entete('From', 'M. Parodi <parodi@example.test>')
+                ->entete('Message-ID', '<reponse@example.test>')
+                ->entete('In-Reply-To', '<consigne@slk.test>')
+                ->entete('Subject', 'RE: Parodi — inserts')
+                ->entete('Date', 'Fri, 10 Jul 2026 11:00:00 +0200'),
+        );
+
+        $cas = Cas::sole();
+
+        $this->assertSame('parodi@example.test', $cas->client_email);
+        $this->assertSame('M. Parodi', $cas->client_nom);
+    }
+
+    /**
+     * Le garde-fou décisif : tous les mails de Zendesk partent de la MÊME
+     * adresse. Les faire passer par le regroupement par expéditeur ferait
+     * fondre tous les tickets de Lift dans un seul dossier.
+     */
+    public function test_les_mails_de_lift_ne_sont_pas_regroupes_par_expediteur(): void
+    {
+        $zendesk = fn (string $id, string $sujet, string $corps): Eml => Eml::make()
+            ->entete('From', 'Lift Foils <support@liftsupport.zendesk.com>')
+            ->entete('Message-ID', $id)
+            ->entete('Subject', $sujet)
+            ->entete('Date', 'Fri, 10 Jul 2026 10:05:00 +0200')
+            ->texte($corps);
+
+        $this->ingerer($zendesk('<zd-1@zendesk.com>', '[Lift Foils] Ticket #88801 - GEN5 battery - Solved', 'Ticket #88801'));
+
+        $resultat = $this->ingerer($zendesk('<zd-2@zendesk.com>', '[Lift Foils] Ticket #89911 - the wing is not fixed', 'Ticket #89911'));
+
+        $this->assertSame(ResultatIngestion::NouveauDossier, $resultat);
+        $this->assertSame(2, Cas::count());
     }
 
     // ---------------------------------------------------------------- Idempotence

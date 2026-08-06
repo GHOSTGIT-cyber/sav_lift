@@ -7,6 +7,7 @@ use App\Enums\StatutCas;
 use App\Models\Cas;
 use App\Models\Message;
 use App\Models\PieceJointe;
+use App\Services\Dossier\IdentifieClient;
 use App\Services\Ia\ServiceExtraction;
 use App\Support\NomFichier;
 use App\Support\Partenaires;
@@ -64,6 +65,16 @@ class IngesteurMail
     /** Comparé en sous-chaîne sur l'adresse complète de l'expéditeur. */
     private const EXPEDITEURS_ROBOTS = ['noreply', 'no-reply', 'mailer-daemon', 'postmaster'];
 
+    /**
+     * Objets de Zendesk identiques pour tous les dossiers — donc inutilisables
+     * pour en désigner un. Comparés au noyau (voir App\Support\SujetMail).
+     */
+    private const SUJETS_GENERIQUES = [
+        'lift foils - we received your request',
+        'lift foils sign-up attempt',
+        'share your feedback with us',
+    ];
+
     /** Valeurs de l'en-tête `Precedence` qui signalent un envoi non sollicité. */
     private const PRECEDENCES_AUTOMATIQUES = ['bulk', 'auto_reply', 'list', 'junk'];
 
@@ -88,6 +99,11 @@ class IngesteurMail
         if ($cas = $this->casCorrespondant($mail)) {
             $this->enregistrer($mail, $cas);
             $cas->refresh();
+
+            // Rattrapage : un dossier ouvert par un collègue reste sans client
+            // jusqu'à ce qu'un message du fil en révèle un — la réponse du
+            // client, ou le mail où on l'a enfin mis en copie.
+            IdentifieClient::completer($cas);
 
             Log::info('Mail rattaché à un dossier existant', [
                 'cas' => $cas->reference,
@@ -231,12 +247,17 @@ class IngesteurMail
     /**
      * Le dossier auquel ce mail se rattache — par ordre de fiabilité décroissante.
      *
-     * Le threading (1) suffit pour le client, qui répond à nos mails. Il suffit
-     * même pour Lift, maintenant que le dossier part de l'outil et porte donc
-     * notre Message-ID. Mais Zendesk réécrit parfois les en-têtes, et le mail
-     * peut aussi avoir été envoyé à la main depuis la boîte de Nico : d'où les
-     * repères (2), (3) et (4), qui ne s'appliquent qu'aux mails de Lift. Sur un
-     * mail client, un « #12345 » ne voudrait rien dire.
+     * Le threading (1) est le seul repère universel : il vaut pour le client qui
+     * répond à nos mails comme pour Lift, dont les réponses citent le Message-ID
+     * du mail que l'outil a envoyé. Quand il manque, les replis divergent selon
+     * l'expéditeur, et c'est délibéré :
+     *
+     *  - **Lift** se retrouve par son n° de ticket, par notre référence, ou par
+     *    l'objet — des repères que Zendesk recopie fidèlement. Sur un mail
+     *    client, un « #12345 » ne voudrait rien dire.
+     *  - **Tout le monde d'autre** se retrouve par l'objet ET l'adresse
+     *    d'expéditeur, jamais par l'objet seul : deux clients qui écrivent
+     *    « Problème batterie » ne parlent pas du même dossier.
      */
     private function casCorrespondant(MailEntrant $mail): ?Cas
     {
@@ -244,15 +265,35 @@ class IngesteurMail
             return $cas;
         }
 
-        if (! $this->estPartenaire($mail->fromEmail)) {
-            return null;
-        }
+        return $this->estPartenaire($mail->fromEmail)
+            ? $this->casDuPartenaire($mail)
+            : $this->casDuMemeExpediteur($mail);
+    }
 
-        // (2) Le n° de ticket : Lift le répète dans chacun de ses mails.
-        if ($ticket = TicketLift::numero($mail->subject, $mail->bodyText)) {
-            if ($cas = Cas::where('ticket_lift', $ticket)->first()) {
-                return $cas;
-            }
+    /**
+     * Les repères propres à Lift : n° de ticket, notre référence, puis l'objet.
+     *
+     * **Le n° de ticket fait autorité, et il est exclusif.** Un mail qui en
+     * porte un désigne UN dossier et un seul : s'il ne correspond à aucun
+     * dossier connu, c'est un cas neuf, pas un cas à recoller au hasard.
+     *
+     * Sans cette exclusivité, les replis suivants font des dégâts : les accusés
+     * de Zendesk portent tous le même objet (« Lift Foils - We Received Your
+     * Request »), si bien que le repli par sujet les collait tous au premier
+     * dossier venu. Constaté sur la vraie boîte : un seul dossier avait avalé
+     * les accusés de douze tickets différents, et onze n° de ticket étaient
+     * perdus.
+     */
+    private function casDuPartenaire(MailEntrant $mail): ?Cas
+    {
+        $ticket = TicketLift::numero($mail->subject, $mail->bodyText);
+
+        // (2) Le n° de ticket, quand on le connaît déjà : le repère le plus sûr.
+        // Un n° inconnu ne disqualifie pas le mail — le tout premier accusé de
+        // Lift porte forcément un n° que nous n'avons pas encore : c'est même
+        // ainsi qu'un dossier acquiert le sien.
+        if ($ticket !== null && $cas = Cas::where('ticket_lift', $ticket)->first()) {
+            return $cas;
         }
 
         // (3) Notre référence, que le brouillon met entre crochets dans l'objet
@@ -263,9 +304,103 @@ class IngesteurMail
             }
         }
 
-        // (4) Le noyau de l'objet, dépouillé des « Re: », des crochets et du
-        // n° de ticket. Dernier repli, borné aux dossiers encore vivants.
-        return $this->casParSujet($mail->subject);
+        // (4) Le noyau de l'objet. Dernier repli, et le plus fragile : les
+        // objets de Zendesk ne sont pas tous porteurs d'identité.
+        if ($this->sujetGenerique($mail->subject)) {
+            return null;
+        }
+
+        $cas = $this->casParSujet($mail->subject);
+
+        // Deux tickets différents ne sont jamais le même dossier. Sans ce
+        // contrôle, les accusés successifs — tous intitulés « Lift Foils - We
+        // Received Your Request » — s'empilaient sur le premier dossier venu :
+        // sur la vraie boîte, un seul dossier avait avalé douze tickets.
+        if ($cas !== null && $ticket !== null && filled($cas->ticket_lift) && $cas->ticket_lift !== $ticket) {
+            return null;
+        }
+
+        return $cas;
+    }
+
+    /**
+     * Cet objet est-il le même pour tous les dossiers ?
+     *
+     * Zendesk envoie des mails dont l'objet ne désigne aucun dossier en
+     * particulier : l'accusé de réception, la notification de compte, la
+     * demande d'avis. Les rapprocher par l'objet revient à les rapprocher au
+     * hasard.
+     */
+    private function sujetGenerique(?string $sujet): bool
+    {
+        $noyau = SujetMail::noyau($sujet);
+
+        return $noyau !== '' && in_array($noyau, self::SUJETS_GENERIQUES, true);
+    }
+
+    /**
+     * Le dossier ouvert par ce même expéditeur dont ce mail est la suite.
+     *
+     * Sans ce repli, un téléphone qui envoie trois photos à la suite ouvrait
+     * trois dossiers : ces messages n'ont ni `In-Reply-To` ni, bien souvent,
+     * d'objet. Les pièces d'un même cas — l'étiquette MHS, la facture, les
+     * photos du défaut — se retrouvaient donc éparpillées, et aucun des
+     * fragments ne pouvait être complet.
+     *
+     * Deux repères, du plus fort au plus faible :
+     *
+     *  (a) **le même objet, au bruit près** — un « Re: », un « TR: » ou des
+     *      crochets en moins, c'est la même conversation ;
+     *  (b) **aucun objet** — alors c'est la suite de ce que cet expéditeur
+     *      était en train de nous envoyer, à condition que ce soit récent.
+     *
+     * Trois garde-fous, sans lesquels ce repli fusionnerait des dossiers
+     * étrangers : même adresse d'expéditeur, dossier non clos, et une fenêtre
+     * de temps (voir la config `sav.rattachement`).
+     */
+    private function casDuMemeExpediteur(MailEntrant $mail): ?Cas
+    {
+        if ($mail->fromEmail === '') {
+            return null;
+        }
+
+        $jours = max(1, (int) config('sav.rattachement.sujet_jours', 30));
+
+        $messages = Message::query()
+            ->where('from_email', $mail->fromEmail)
+            ->where('direction', DirectionMessage::Inbound)
+            ->where('received_at', '>=', $mail->receivedAt->subDays($jours))
+            ->whereHas('cas', fn (Builder $query) => $query->where('statut', '!=', StatutCas::Clos->value))
+            ->latest('received_at')
+            ->limit(50)
+            ->get(['id', 'cas_id', 'subject', 'received_at']);
+
+        if ($messages->isEmpty()) {
+            return null;
+        }
+
+        $noyau = SujetMail::noyau($mail->subject);
+
+        // (a) Un objet qui se réduit au même noyau : même conversation.
+        if ($noyau !== '') {
+            foreach ($messages as $message) {
+                if (SujetMail::noyau($message->subject) === $noyau) {
+                    return $message->cas;
+                }
+            }
+
+            // Un objet qui ne ressemble à rien de connu ouvre un vrai dossier :
+            // on ne retombe PAS sur (b), qui le collerait au dernier en date.
+            return null;
+        }
+
+        // (b) Pas d'objet : la pièce jointe qui manquait, si elle suit de près.
+        $heures = max(1, (int) config('sav.rattachement.rafale_heures', 24));
+        $dernier = $messages->first();
+
+        return abs($dernier->received_at->diffInHours($mail->receivedAt)) <= $heures
+            ? $dernier->cas
+            : null;
     }
 
     /** Le dossier auquel ce mail répond, s'il répond à un mail que l'on connaît. */
@@ -339,6 +474,7 @@ class IngesteurMail
                     'from_email' => $mail->fromEmail,
                     'from_name' => $mail->fromName,
                     'to_email' => $mail->toEmail,
+                    'participants' => $mail->participants === [] ? null : implode(',', $mail->participants),
                     'subject' => $mail->subject,
                     'body_text' => $mail->bodyText,
                     'body_html' => $mail->bodyHtml,
@@ -356,12 +492,40 @@ class IngesteurMail
         }
     }
 
+    /**
+     * Ouvre le dossier.
+     *
+     * L'expéditeur ne devient le client que s'il en est un. L'équipe écrit à
+     * sav@ en permanence — depuis les boîtes de la société, depuis les mails
+     * perso avec sav@ en copie — et le vrai client est alors ailleurs dans le
+     * fil, quand il y est. Inscrire le collègue comme client, c'est réclamer sa
+     * facture à un collègue, et lui envoyer les mails destinés au client.
+     *
+     * On laisse donc le client vide : le dossier apparaît en « À compléter »
+     * avec « Nom et e-mail du client » à renseigner, ce qui est exactement le
+     * geste attendu d'un humain.
+     */
     private function ouvrirDossier(MailEntrant $mail): Cas
     {
+        $client = IdentifieClient::dansLeMail($mail);
+
+        // Un mail de Lift qu'on n'a pas su rattacher garde Lift comme « client ».
+        // Ça paraît absurde, et c'est voulu : c'est le seul indice qui permet de
+        // reconnaître une notification orpheline et de la sortir des files
+        // (CategorieDossier::de). Aucun mail ne peut lui être envoyé de toute
+        // façon — NotificateurClient refuse d'écrire à un partenaire.
+        $client ??= $this->estPartenaire($mail->fromEmail) ? Str::lower($mail->fromEmail) : null;
+
+        // Le nom ne vaut que si c'est bien l'expéditeur qui est le client :
+        // quand on l'a trouvé dans les destinataires, on n'a que son adresse.
+        $nom = $client !== null && $client === Str::lower($mail->fromEmail)
+            ? $mail->fromName
+            : null;
+
         return Cas::create([
             'reference' => Cas::prochaineReference(),
-            'client_nom' => $mail->fromName,
-            'client_email' => $mail->fromEmail,
+            'client_nom' => $nom,
+            'client_email' => $client,
             'description' => $this->description($mail),
             'statut' => StatutCas::Nouveau,
             'source' => 'email',

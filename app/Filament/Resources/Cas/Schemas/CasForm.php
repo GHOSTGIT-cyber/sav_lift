@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Cas\Schemas;
 
+use App\Enums\CategorieDossier;
 use App\Enums\StatutCas;
 use App\Models\Cas;
 use App\Services\Dossier\Exigence;
@@ -143,6 +144,13 @@ class CasForm
                     ->columns(3)
                     ->collapsed()
                     ->schema([
+                        Select::make('categorie')
+                            ->label('Nature de la demande')
+                            ->options(CategorieDossier::class)
+                            ->placeholder(fn (?Cas $record): string => $record === null
+                                ? 'Présumée'
+                                : 'Présumée : '.$record->categorieEffective()->getLabel())
+                            ->helperText('« Hors SAV » sort le dossier des cinq files sans le supprimer.'),
                         TextInput::make('reference')
                             ->label('Référence')
                             ->unique(ignoreRecord: true)

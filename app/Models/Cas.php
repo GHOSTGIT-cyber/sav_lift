@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\CategorieDossier;
 use App\Enums\DirectionMessage;
 use App\Enums\StatutCas;
 use App\Enums\VueDossier;
@@ -50,6 +51,7 @@ class Cas extends Model
         'brouillon_lift',
         'statut_lift',
         'source',
+        'categorie',
     ];
 
     /** @return array<string, string> */
@@ -57,6 +59,7 @@ class Cas extends Model
     {
         return [
             'statut' => StatutCas::class,
+            'categorie' => CategorieDossier::class,
             'urgent' => 'boolean',
             'complet' => 'boolean',
             'photo_etiquette' => 'boolean',
@@ -206,6 +209,12 @@ class Cas extends Model
     public function vue(): VueDossier
     {
         return VueDossier::de($this);
+    }
+
+    /** La nature de la demande : garantie Lift, atelier, commercial, hors SAV. */
+    public function categorieEffective(): CategorieDossier
+    {
+        return CategorieDossier::de($this);
     }
 
     /** L'instruction affichée en tête de la fiche. */

@@ -19,7 +19,9 @@ use Webklex\PHPIMAP\Message as MailImap;
 class FetchMail extends Command
 {
     protected $signature = 'sav:fetch-mail
-                            {--jours= : Fenêtre de relève, en jours (défaut : sav.imap.jours)}';
+                            {--jours= : Fenêtre de relève, en jours (défaut : sav.imap.jours)}
+                            {--limite= : Nombre maximum de messages traités en un passage}
+                            {--sans-marquer : Ne pas marquer les messages comme lus dans la boîte}';
 
     protected $description = 'Relève la boîte SAV en IMAP : ouvre les dossiers, stocke les pièces jointes, accuse réception.';
 
@@ -27,6 +29,15 @@ class FetchMail extends Command
     {
         $jours = max(1, (int) ($this->option('jours') ?: config('sav.imap.jours', 14)));
         $dossier = (string) config('sav.imap.dossier', 'INBOX');
+
+        // Deux crans pour l'audit d'une boîte de production :
+        //  - `--limite` borne les appels à l'IA, dont le palier gratuit est
+        //    plafonné à la journée et partagé avec l'instance qui tourne ;
+        //  - `--sans-marquer` laisse la boîte exactement dans l'état où on l'a
+        //    trouvée. Des humains la lisent : relire leurs mails ne doit pas
+        //    leur faire croire que quelqu'un les a traités.
+        $limite = max(0, (int) $this->option('limite')) ?: null;
+        $marquer = ! $this->option('sans-marquer');
 
         try {
             $client = $clients->account((string) config('imap.default'));
@@ -91,7 +102,18 @@ class FetchMail extends Command
 
                 // Confort pour les humains qui ouvrent la boîte ; la source de
                 // vérité de la déduplication reste la table `messages`.
-                $mail->setFlag('Seen');
+                if ($marquer) {
+                    $mail->setFlag('Seen');
+                }
+
+                // La limite ne compte que les messages réellement traités : un
+                // doublon ne coûte ni appel IA ni écriture, il n'a pas à
+                // consommer le quota du passage.
+                if ($limite !== null && $resultat !== ResultatIngestion::Doublon && --$limite <= 0) {
+                    $this->components->warn("Limite de {$this->option('limite')} messages atteinte : arrêt du passage.");
+
+                    break;
+                }
             } catch (Throwable $e) {
                 // Un mail qui plante ne doit pas emporter la relève entière.
                 $compteurs['en erreur']++;

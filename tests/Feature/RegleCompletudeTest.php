@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\CategorieDossier;
 use App\Models\Cas;
 use App\Models\PieceJointe;
 use App\Services\Dossier\RegleCompletude;
@@ -206,5 +207,49 @@ class RegleCompletudeTest extends TestCase
         $cas->update(['numero_serie' => 'MHS-654321']);
 
         $this->assertTrue($cas->refresh()->complet);
+    }
+
+    // -------------------------------------------------- Dossiers hors du champ
+
+    /**
+     * Un dossier déjà ouvert chez Lift a été jugé complet par un humain avant
+     * de partir, et Lift l'a accepté. Continuer à lui réclamer une photo
+     * d'étiquette, c'est ce qui laissait treize dossiers transmis affichés
+     * « en attente de photos ».
+     */
+    public function test_un_dossier_avec_un_ticket_lift_est_complet(): void
+    {
+        $cas = $this->dossierComplet(['numero_serie' => null, 'produit' => null, 'modele' => null]);
+        $this->assertFalse($cas->refresh()->complet);
+
+        $cas->update(['ticket_lift' => '90907']);
+
+        $this->assertTrue($cas->refresh()->complet);
+        $this->assertSame([], RegleCompletude::manquants($cas));
+    }
+
+    public function test_une_demande_commerciale_n_a_rien_a_completer(): void
+    {
+        $cas = Cas::create(['client_nom' => 'Andy', 'categorie' => CategorieDossier::Commercial]);
+
+        $this->assertSame([], RegleCompletude::manquants($cas));
+        $this->assertTrue($cas->refresh()->complet);
+    }
+
+    public function test_un_dossier_hors_sav_n_a_rien_a_completer(): void
+    {
+        $cas = Cas::create(['client_nom' => 'Étiquette', 'categorie' => CategorieDossier::HorsSav]);
+
+        $this->assertSame([], RegleCompletude::manquants($cas));
+    }
+
+    /** La présomption ne dispense jamais : un dossier non classé reste à compléter. */
+    public function test_un_dossier_non_classe_reste_soumis_a_la_regle(): void
+    {
+        $cas = Cas::create(['client_nom' => 'Client']);
+
+        $this->assertNull($cas->categorie);
+        $this->assertNotSame([], RegleCompletude::manquantsBloquants($cas));
+        $this->assertFalse($cas->refresh()->complet);
     }
 }

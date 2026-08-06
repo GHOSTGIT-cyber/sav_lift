@@ -7,6 +7,7 @@ use App\Mail\AccuseReceptionMail;
 use App\Mail\TransmisLiftMail;
 use App\Models\Cas;
 use App\Models\Message;
+use App\Support\Interne;
 use App\Support\MessageId;
 use App\Support\Partenaires;
 use Illuminate\Mail\Mailable;
@@ -107,8 +108,11 @@ class NotificateurClient
         // « client » est… Lift. Lui envoyer un accusé lui ouvrirait un ticket, et
         // un « votre dossier a été transmis » n'aurait aucun sens. Le garde-fou
         // est ici, au point de sortie : aucun appelant ne peut le contourner.
-        if (Partenaires::est($destinataire)) {
-            Log::warning("{$cas->reference} : destinataire partenaire, mail client non envoyé.", [
+        // Même raison pour l'équipe : un mail destiné à un client, envoyé à un
+        // collègue, lui réclamerait sa propre facture. Le garde-fou est ici, au
+        // point de sortie : aucun appelant ne peut le contourner.
+        if (Partenaires::est($destinataire) || Interne::est($destinataire)) {
+            Log::warning("{$cas->reference} : destinataire non-client, mail non envoyé.", [
                 'mail' => class_basename($mail),
                 'destinataire' => $destinataire,
             ]);

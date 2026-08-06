@@ -102,6 +102,39 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Rattachement d'un mail à un dossier existant
+    |--------------------------------------------------------------------------
+    |
+    | Le threading (In-Reply-To / References) suffit quand le client répond à un
+    | mail. Il ne suffit pas quand un téléphone envoie trois photos à la suite :
+    | ces messages-là n'ont ni fil ni objet, et chacun ouvrait jusqu'ici son
+    | propre dossier. Les pièces d'un même cas — étiquette, facture, photos,
+    | vidéo — finissaient éparpillées sur cinq dossiers, dont aucun n'était
+    | complet.
+    |
+    | D'où deux replis, bornés dans le temps et TOUJOURS restreints au même
+    | expéditeur (deux clients qui écrivent « Problème batterie » ne parlent pas
+    | du même dossier) :
+    |
+    |   - `sujet_jours`   : deux messages dont l'objet se réduit au même noyau
+    |                       (voir App\Support\SujetMail) parlent du même dossier.
+    |   - `rafale_heures` : un message SANS objet est la suite de la
+    |                       conversation en cours — la photo qu'on avait oubliée.
+    |                       Fenêtre volontairement courte : c'est le repli le
+    |                       plus faible, celui qui pourrait fusionner deux
+    |                       demandes distinctes du même client.
+    |
+    | Un dossier clos n'est jamais rouvert par ces replis.
+    |
+    */
+
+    'rattachement' => [
+        'sujet_jours' => (int) env('SAV_RATTACH_SUJET_JOURS', 30),
+        'rafale_heures' => (int) env('SAV_RATTACH_RAFALE_HEURES', 24),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Expéditeurs à qui l'on n'accuse jamais réception
     |--------------------------------------------------------------------------
     |
@@ -118,6 +151,36 @@ return [
         'zendesk.com',
         'zendesk.fr',
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Expéditeurs de la maison
+    |--------------------------------------------------------------------------
+    |
+    | L'équipe écrit à sav@ en permanence : depuis les boîtes de la société,
+    | depuis les mails perso avec sav@ en copie, pour se transmettre une
+    | étiquette d'expédition ou transférer un ticket Lift.
+    |
+    | Ces gens-là ne sont jamais des clients. Sans cette liste, chacun de leurs
+    | mails ouvre un dossier dont le « client » est un collègue, à qui l'outil
+    | réclame ensuite une facture et des photos.
+    |
+    | Adresse complète ou domaine entier ; comparé en sous-chaîne, en minuscules.
+    | Séparé par des virgules dans SAV_EXPEDITEURS_INTERNES.
+    |
+    */
+
+    'expediteurs_internes' => array_values(array_filter(array_map(
+        'trim',
+        explode(',', (string) env('SAV_EXPEDITEURS_INTERNES', implode(',', [
+            'efoilcotedazur.com',
+            'efoilcotedazur.fr',
+            'liftfoils.fr',
+            'slkingenierie.com',
+            'legrand.florian.pro@gmail.com',
+            'annakoziello@gmail.com',
+        ]))),
+    ))),
 
     /*
     |--------------------------------------------------------------------------

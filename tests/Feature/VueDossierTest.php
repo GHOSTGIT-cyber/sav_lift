@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\CategorieDossier;
 use App\Enums\StatutCas;
 use App\Enums\VueDossier;
 use App\Models\Cas;
@@ -22,9 +23,15 @@ class VueDossierTest extends TestCase
 {
     use RefreshDatabase;
 
-    private function dossier(StatutCas $statut, bool $complet): Cas
+    private function dossier(StatutCas $statut, bool $complet, ?CategorieDossier $categorie = null, ?string $email = null, ?string $ticket = null): Cas
     {
-        $cas = Cas::create(['client_nom' => $statut->name, 'statut' => $statut]);
+        $cas = Cas::create([
+            'client_nom' => $statut->name,
+            'client_email' => $email,
+            'ticket_lift' => $ticket,
+            'statut' => $statut,
+            'categorie' => $categorie,
+        ]);
 
         // `complet` est dérivé (hook `saving`) : on le force en base pour balayer
         // les deux cas sans avoir à fabriquer un dossier complet à chaque fois.
@@ -33,39 +40,58 @@ class VueDossierTest extends TestCase
         return $cas->refresh();
     }
 
-    public function test_chaque_statut_tombe_dans_une_vue(): void
+    /**
+     * Toutes les combinaisons statut × complétude × nature × expéditeur ×
+     * ticket. Les deux dernières comptent : la présomption « hors SAV » se lit
+     * sur le client et le n° de ticket, et c'est le miroir SQL le plus fragile.
+     */
+    private function combinaisons(): iterable
     {
         foreach (StatutCas::cases() as $statut) {
             foreach ([true, false] as $complet) {
-                $cas = $this->dossier($statut, $complet);
-
-                $this->assertInstanceOf(VueDossier::class, VueDossier::de($cas));
+                foreach ([null, ...CategorieDossier::cases()] as $categorie) {
+                    foreach ([null, 'client@example.test', 'support@liftsupport.zendesk.com'] as $email) {
+                        foreach ([null, '', '90907'] as $ticket) {
+                            yield $this->dossier($statut, $complet, $categorie, $email, $ticket);
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    public function test_chaque_statut_tombe_dans_une_vue(): void
+    {
+        foreach ($this->combinaisons() as $cas) {
+            $this->assertInstanceOf(VueDossier::class, VueDossier::de($cas));
         }
     }
 
     /** Le PHP et le SQL doivent voir le même dossier dans la même vue. */
     public function test_le_calcul_php_et_le_filtre_sql_concordent(): void
     {
-        foreach (StatutCas::cases() as $statut) {
-            foreach ([true, false] as $complet) {
-                $cas = $this->dossier($statut, $complet);
-                $attendue = VueDossier::de($cas);
+        foreach ($this->combinaisons() as $cas) {
+            $attendue = VueDossier::de($cas);
 
-                foreach (VueDossier::cases() as $vue) {
-                    $trouve = $vue->filtrer(Cas::query()->whereKey($cas->id))->exists();
+            foreach (VueDossier::cases() as $vue) {
+                $trouve = $vue->filtrer(Cas::query()->whereKey($cas->id))->exists();
 
-                    $this->assertSame(
-                        $vue === $attendue,
-                        $trouve,
-                        "Statut {$statut->value} (complet: ".var_export($complet, true).') : '
-                        ."PHP dit « {$attendue->getLabel()} », le SQL de « {$vue->getLabel()} » dit "
-                        .var_export($trouve, true).'.',
-                    );
-                }
-
-                $cas->delete();
+                $this->assertSame(
+                    $vue === $attendue,
+                    $trouve,
+                    sprintf(
+                        'Statut %s (complet: %s, nature: %s) : PHP dit « %s », le SQL de « %s » dit %s.',
+                        $cas->statut->value,
+                        var_export((bool) $cas->complet, true),
+                        $cas->categorie?->value ?? 'présumée',
+                        $attendue->getLabel(),
+                        $vue->getLabel(),
+                        var_export($trouve, true),
+                    ),
+                );
             }
+
+            $cas->delete();
         }
     }
 

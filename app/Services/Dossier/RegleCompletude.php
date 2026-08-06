@@ -2,6 +2,7 @@
 
 namespace App\Services\Dossier;
 
+use App\Enums\CategorieDossier;
 use App\Models\Cas;
 
 /**
@@ -101,6 +102,33 @@ final class RegleCompletude
     }
 
     /**
+     * Les dossiers auxquels la règle ne s'applique pas — donc rien ne manque.
+     *
+     * Deux cas, tous deux dictés par le métier :
+     *
+     *  - **Le dossier est déjà ouvert chez Lift** (il porte un n° de ticket).
+     *    Quelqu'un l'a jugé complet avant de le transmettre, et Lift l'a
+     *    accepté : lui redemander une photo d'étiquette n'a plus de sens. Sans
+     *    cette règle, les treize dossiers partis chez Lift restaient affichés
+     *    « en attente de photos » pour l'éternité.
+     *  - **Ce n'est pas une demande SAV** : une demande de devis ou une
+     *    étiquette d'expédition n'a ni MHS, ni facture, ni photo du défaut, et
+     *    n'en aura jamais.
+     */
+    public static function exempte(Cas $cas): bool
+    {
+        if (filled($cas->ticket_lift)) {
+            return true;
+        }
+
+        return in_array(
+            $cas->categorieEffective(),
+            [CategorieDossier::Commercial, CategorieDossier::HorsSav],
+            true,
+        );
+    }
+
+    /**
      * Tout ce qui manque au dossier, bloquant ou non — c'est cette liste que
      * le mail au client réclame.
      *
@@ -108,6 +136,10 @@ final class RegleCompletude
      */
     public static function manquants(Cas $cas): array
     {
+        if (self::exempte($cas)) {
+            return [];
+        }
+
         return array_values(array_filter(
             self::exigences(),
             fn (Exigence $exigence): bool => ! $exigence->satisfaitePar($cas),
