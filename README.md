@@ -1,3 +1,15 @@
+<p align="center">
+  <img src=".github/readme/banner.svg" alt="Outil SAV" width="100%">
+</p>
+
+> Outil interne de gestion du SAV eFoils : chaque mail client devient un dossier suivi jusqu'à résolution.
+
+![LARAVEL 13](https://img.shields.io/badge/LARAVEL_13-0B1A2A?style=flat-square&labelColor=0B1A2A&color=1E3A52) ![FILAMENT 5](https://img.shields.io/badge/FILAMENT_5-0B1A2A?style=flat-square&labelColor=0B1A2A&color=1E3A52) ![PHP 8.3](https://img.shields.io/badge/PHP_8.3-0B1A2A?style=flat-square&labelColor=0B1A2A&color=1E3A52) ![IMAP](https://img.shields.io/badge/IMAP-0B1A2A?style=flat-square&labelColor=0B1A2A&color=1E3A52)
+
+**Statut** — 🟠 En construction — bloc 1 livré : relève IMAP, ouverture de dossier, accusé de réception
+
+---
+
 # Outil SAV — Lift Foils France
 
 Outil interne de gestion du SAV eFoils. Chaque demande client devient un **dossier** (`Cas`), suivi jusqu'à résolution.

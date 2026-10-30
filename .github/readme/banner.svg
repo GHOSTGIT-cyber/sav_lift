@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="260" viewBox="0 0 1200 260" role="img" aria-label="Outil SAV — OUTIL MÉTIER">
+  <defs>
+    <linearGradient id="a" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4DA3FF"/><stop offset="100%" stop-color="#7FB4E8"/>
+    </linearGradient>
+    <linearGradient id="s" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7FB4E8" stop-opacity="0"/>
+      <stop offset="60%" stop-color="#7FB4E8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#9CCBF5" stop-opacity="0.45"/>
+    </linearGradient>
+    <pattern id="g" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#7DB4EB" stroke-opacity="0.08" stroke-width="1"/>
+    </pattern>
+    <pattern id="G" width="160" height="160" patternUnits="userSpaceOnUse">
+      <path d="M160 0H0V160" fill="none" stroke="#7DB4EB" stroke-opacity="0.12" stroke-width="1"/>
+    </pattern>
+    <clipPath id="f"><rect width="1200" height="260" rx="10"/></clipPath>
+  </defs>
+  <g clip-path="url(#f)">
+    <rect width="1200" height="260" fill="#0B1A2A"/>
+    <rect width="1200" height="260" fill="url(#g)"/>
+    <rect width="1200" height="260" fill="url(#G)"/>
+    <g>
+      <animateTransform attributeName="transform" type="translate" values="-240,0; 1260,0" dur="10s" repeatCount="indefinite"/>
+      <rect width="220" height="260" fill="url(#s)"/>
+      <rect x="220" width="1.5" height="260" fill="#AED8FA" opacity="0.45"/>
+    </g>
+    <g font-family="Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', monospace" font-size="11.5" letter-spacing="1.6" fill="#7FB4E8">
+      <text x="48" y="40">OUTIL MÉTIER</text>
+      <text x="1152" y="40" text-anchor="end">GHOSTGIT-CYBER</text>
+    </g>
+    <line x1="48" y1="56" x2="1152" y2="56" stroke="#7DB4EB" stroke-opacity="0.22"/>
+    <text x="46" y="136" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="52" font-weight="600" letter-spacing="-1" fill="#F2F8FD">Outil SAV</text>
+    <g transform="translate(48 176)" font-family="Consolas, 'SF Mono', Menlo, monospace" font-size="11.5" letter-spacing="1.2"><g transform="translate(0 0)"><rect width="128" height="28" fill="none" stroke="#7DB4EB" stroke-opacity="0.3"/><text x="64" y="19" text-anchor="middle" fill="#BBD5EC">LARAVEL 13</text></g><g transform="translate(138 0)"><rect width="128" height="28" fill="none" stroke="#7DB4EB" stroke-opacity="0.3"/><text x="64" y="19" text-anchor="middle" fill="#BBD5EC">FILAMENT 5</text></g><g transform="translate(276 0)"><rect width="98" height="28" fill="none" stroke="#7DB4EB" stroke-opacity="0.3"/><text x="49" y="19" text-anchor="middle" fill="#BBD5EC">PHP 8.3</text></g><g transform="translate(384 0)"><rect width="96" height="28" fill="none" stroke="#7DB4EB" stroke-opacity="0.3"/><text x="48" y="19" text-anchor="middle" fill="#BBD5EC">IMAP</text></g></g>
+    <g stroke="#7DB4EB" stroke-opacity="0.5" stroke-width="1.5" fill="none">
+      <path d="M20 40 L20 20 L40 20"/><path d="M1160 20 L1180 20 L1180 40"/>
+      <path d="M20 220 L20 240 L40 240"/><path d="M1160 240 L1180 240 L1180 220"/>
+    </g>
+    <rect y="257" width="1200" height="3" fill="url(#a)"/>
+  </g>
+</svg>
