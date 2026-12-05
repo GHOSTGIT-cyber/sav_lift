@@ -4,12 +4,14 @@ namespace App\Models;
 
 use App\Enums\CategorieDossier;
 use App\Enums\DirectionMessage;
+use App\Enums\EtatLift;
 use App\Enums\StatutCas;
 use App\Enums\VueDossier;
 use App\Observers\CasObserver;
 use App\Services\Dossier\Exigence;
 use App\Services\Dossier\RegleCompletude;
 use Illuminate\Database\Eloquent\Attributes\ObservedBy;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -47,9 +49,12 @@ class Cas extends Model
         'complet',
         'statut',
         'ticket_lift',
+        'titre_lift',
         'tracking',
         'brouillon_lift',
         'statut_lift',
+        'point_lift',
+        'lift_attend',
         'source',
         'categorie',
     ];
@@ -70,6 +75,8 @@ class Cas extends Model
             'relance_client_le' => 'datetime',
             'envoye_lift_le' => 'datetime',
             'reponse_lift_le' => 'datetime',
+            'statut_lift_le' => 'datetime',
+            'point_lift_le' => 'datetime',
             'client_avise_lift_le' => 'datetime',
         ];
     }
@@ -257,7 +264,7 @@ class Cas extends Model
      *
      * `complet` est recalculé à l'enregistrement (hook `saving`).
      *
-     * @param  array{produit: ?string, modele: ?string, mhs: ?string, sales_order: ?string, date_achat: ?string, contexte: ?string, urgent: bool}  $d
+     * @param  array{produit: ?string, modele: ?string, mhs: ?string, sales_order: ?string, date_achat: ?string, telephone?: ?string, contexte: ?string, urgent: bool}  $d
      */
     public function appliquerExtraction(array $d): void
     {
@@ -266,6 +273,8 @@ class Cas extends Model
         $this->numero_serie ??= $d['mhs'];
         $this->sales_order ??= $d['sales_order'];
         $this->date_achat ??= $d['date_achat'];
+        // Souhaitable, pas bloquant : donné dans le mail, il n'a plus à être réclamé.
+        $this->client_telephone ??= $d['telephone'] ?? null;
         $this->contexte ??= $d['contexte'];
         $this->urgent = $this->urgent || $d['urgent'];
 
@@ -276,6 +285,134 @@ class Cas extends Model
     }
 
     // --------------------------------------------------------------------- Lift
+
+    /**
+     * L'état du ticket chez Lift, lu dans leurs mails — ou null s'il n'y a pas
+     * de ticket, ou si le champ porte une saisie libre d'avant le suivi.
+     */
+    public function etatLift(): ?EtatLift
+    {
+        return EtatLift::tryFrom((string) $this->statut_lift);
+    }
+
+    /**
+     * Lift a écrit, et personne n'a encore dit « c'est vu ».
+     *
+     * `reponse_lift_le` est daté par chaque mail de Lift qui appelle une
+     * lecture, et remis à null par le bouton « Réponse de Lift traitée » : c'est
+     * ce qui sépare, dans la file « Chez Lift », ce qu'il faut lire de ce
+     * qu'il faut attendre.
+     */
+    public function reponseLiftATraiter(): bool
+    {
+        return $this->reponse_lift_le !== null;
+    }
+
+    /**
+     * Pourquoi ce dossier passe avant les autres — ou null s'il peut attendre.
+     *
+     * C'est la liste « À faire en premier » de l'accueil. Du plus pressé au
+     * moins pressé ; `scopePrioritaires` en est le pendant SQL et doit
+     * sélectionner exactement les dossiers pour lesquels ceci ne rend pas null
+     * (c'est testé, comme VueDossier::de et ::filtrer).
+     *
+     * @return array{raison: string, couleur: string}|null
+     */
+    public function priorite(): ?array
+    {
+        $vue = $this->vue();
+
+        if ($vue === VueDossier::Clos) {
+            return null;
+        }
+
+        if ($vue === VueDossier::ChezLift) {
+            if ($this->etatLift() === EtatLift::ClotureImminente) {
+                return ['raison' => 'Lift ferme le ticket sous 24 h', 'couleur' => 'danger'];
+            }
+
+            if (filled($this->lift_attend)) {
+                return ['raison' => 'Lift attend une réponse', 'couleur' => 'orange'];
+            }
+
+            // Lift a terminé : il n'y a plus rien à lire d'urgent, il reste à ranger.
+            // En bas de liste — c'est du ménage, pas une urgence.
+            if ($this->etatLift()?->termine()) {
+                return ['raison' => 'Terminé chez Lift : à clore', 'couleur' => 'success'];
+            }
+
+            if ($this->reponseLiftATraiter()) {
+                return ['raison' => 'Réponse de Lift à lire', 'couleur' => 'info'];
+            }
+        }
+
+        return $this->urgent ? ['raison' => 'Urgent', 'couleur' => 'danger'] : null;
+    }
+
+    /**
+     * @param  Builder<Cas>  $query
+     * @return Builder<Cas>
+     */
+    public function scopePrioritaires(Builder $query): Builder
+    {
+        return $query
+            ->whereNot(fn (Builder $clos): Builder => VueDossier::Clos->filtrer($clos))
+            ->where(fn (Builder $q): Builder => $q
+                ->where('urgent', true)
+                ->orWhere(fn (Builder $lift): Builder => VueDossier::ChezLift->filtrer($lift)
+                    ->where(fn (Builder $signal): Builder => $signal
+                        ->whereNotNull('reponse_lift_le')
+                        ->orWhere(fn (Builder $a): Builder => $a->whereNotNull('lift_attend')->where('lift_attend', '!=', ''))
+                        ->orWhere(fn (Builder $e): Builder => $e
+                            ->whereNotNull('statut_lift')
+                            ->whereIn('statut_lift', [
+                                EtatLift::ClotureImminente->value,
+                                EtatLift::Resolu->value,
+                                EtatLift::Ferme->value,
+                            ])))));
+    }
+
+    /**
+     * Les plus pressés d'abord : même ordre que `priorite()`, puis les plus
+     * anciens — ce qui attend depuis longtemps a déjà trop attendu.
+     *
+     * @param  Builder<Cas>  $query
+     * @return Builder<Cas>
+     */
+    public function scopeParPriorite(Builder $query): Builder
+    {
+        return $query
+            ->orderByRaw(
+                'case when statut_lift = ? then 0'
+                ." when coalesce(lift_attend, '') != '' then 1"
+                // Terminé chez Lift : du rangement, après tout ce qui presse.
+                .' when statut_lift in (?, ?) then 4'
+                .' when reponse_lift_le is not null then 2'
+                .' else 3 end',
+                [EtatLift::ClotureImminente->value, EtatLift::Resolu->value, EtatLift::Ferme->value],
+            )
+            ->orderByRaw('coalesce(reponse_lift_le, statut_lift_le, created_at)');
+    }
+
+    /**
+     * De quoi parle ce dossier, en une ligne — pour les listes.
+     *
+     * Le titre du ticket chez Lift quand on le connaît (c'est celui que
+     * l'équipe a choisi en l'ouvrant : « Battery Martin »), sinon l'objet du
+     * premier mail. Sans cette ligne, un dossier sans client ni produit — et
+     * il y en a beaucoup — ne dit rien tant qu'on ne l'a pas ouvert.
+     */
+    public function sujet(): string
+    {
+        if (filled($this->titre_lift)) {
+            return (string) $this->titre_lift;
+        }
+
+        $ligne = trim((string) strtok((string) $this->description, "\n"));
+        $ligne = trim((string) preg_replace('/^\s*(?:(?:re|r|fw|fwd|tr|rép|rep)\s*:\s*)+/iu', '', $ligne));
+
+        return $ligne !== '' ? str($ligne)->limit(90)->value() : '(sans objet)';
+    }
 
     /**
      * L'objet du mail vers Lift, tiré du brouillon (« Subject: … » en 1re ligne).

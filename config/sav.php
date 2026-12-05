@@ -181,6 +181,7 @@ return [
         explode(',', (string) env('SAV_EXPEDITEURS_INTERNES', implode(',', [
             'efoilcotedazur.com',
             'efoilcotedazur.fr',
+            'efoil-france.com',
             'liftfoils.fr',
             'slkingenierie.com',
             'legrand.florian.pro@gmail.com',

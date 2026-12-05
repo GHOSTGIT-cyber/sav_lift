@@ -5,6 +5,7 @@ namespace App\Providers\Filament;
 use App\Http\Controllers\PieceJointeController;
 use App\Http\Middleware\ConnexionDemo;
 use App\Support\ModeDemo;
+use Filament\Enums\ThemeMode;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -13,6 +14,7 @@ use Filament\Pages\Dashboard;
 use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\Support\Colors\Color;
+use Filament\Support\Enums\Width;
 use Filament\Support\Facades\FilamentView;
 use Filament\View\PanelsRenderHook;
 use Filament\Widgets\AccountWidget;
@@ -38,6 +40,16 @@ class AdminPanelProvider extends PanelProvider
             // l'application, on ne veut pas figer là ce qui se lit à l'affichage.
             ->brandName(fn (): string => ModeDemo::actif() ? 'SAV Lift Foils — DÉMO' : 'SAV Lift Foils')
             ->login()
+            // Clair par défaut : l'outil se lit en plein jour, à l'atelier. Le choix
+            // clair / sombre / système reste offert dans le menu du compte (en haut
+            // à droite) et le navigateur s'en souvient.
+            ->defaultThemeMode(ThemeMode::Light)
+            // Deux entrées de menu ne valent pas un quart de l'écran : le volet se
+            // replie entièrement (bouton en haut à gauche), et les tableaux prennent
+            // toute la largeur — sur un portable, c'est ce qui évite de les tronquer.
+            ->sidebarFullyCollapsibleOnDesktop()
+            ->sidebarWidth('14rem')
+            ->maxContentWidth(Width::Full)
             ->colors([
                 'primary' => Color::Amber,
                 // Couleurs supplémentaires utilisées par les badges de statut

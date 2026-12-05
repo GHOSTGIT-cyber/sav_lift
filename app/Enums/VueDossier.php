@@ -82,6 +82,11 @@ enum VueDossier: string implements HasColor, HasLabel
             $cas->statut === StatutCas::Clos => self::Clos,
             in_array($cas->statut, [StatutCas::Atelier, StatutCas::Pret], true) => self::Atelier,
             in_array($cas->statut, [StatutCas::EnvoyeLift, StatutCas::AttenteLift], true) => self::ChezLift,
+            // Un devis, une commande, une facture : rien à réclamer au client, rien à
+            // envoyer à Lift — c'est la maison qui répond. Sans cette ligne, la
+            // dispense de pièces les notait « complets », donc « À valider », avec
+            // un bouton d'envoi à Lift sous un devis.
+            $cas->categorie === CategorieDossier::Commercial => self::Atelier,
             (bool) $cas->complet => self::AValider,
             default => self::AComplete,
         };
@@ -103,11 +108,20 @@ enum VueDossier: string implements HasColor, HasLabel
 
         $suivi = fn (Builder $q): Builder => $q->whereNot(self::horsSav(...));
 
+        // `categorie` est nullable : « n'est pas commercial » doit laisser passer NULL.
+        $commercial = CategorieDossier::Commercial->value;
+        $pasCommercial = fn (Builder $q): Builder => $q->whereNull('categorie')->orWhere('categorie', '!=', $commercial);
+
         return match ($this) {
-            self::AComplete => $suivi($query)->whereIn('statut', $enCours)->where('complet', false),
-            self::AValider => $suivi($query)->whereIn('statut', $enCours)->where('complet', true),
+            self::AComplete => $suivi($query)->whereIn('statut', $enCours)->where('complet', false)->where($pasCommercial),
+            self::AValider => $suivi($query)->whereIn('statut', $enCours)->where('complet', true)->where($pasCommercial),
             self::ChezLift => $suivi($query)->whereIn('statut', [StatutCas::EnvoyeLift, StatutCas::AttenteLift]),
-            self::Atelier => $suivi($query)->whereIn('statut', [StatutCas::Atelier, StatutCas::Pret]),
+            self::Atelier => $suivi($query)->where(fn (Builder $q): Builder => $q
+                ->whereIn('statut', [StatutCas::Atelier, StatutCas::Pret])
+                ->orWhere(fn (Builder $c): Builder => $c
+                    ->whereIn('statut', $enCours)
+                    ->whereNotNull('categorie')
+                    ->where('categorie', $commercial))),
             self::Clos => $query->where(
                 fn (Builder $w): Builder => $w->where('statut', StatutCas::Clos)->orWhere(self::horsSav(...)),
             ),
@@ -171,9 +185,12 @@ enum VueDossier: string implements HasColor, HasLabel
             self::AComplete => $this->prochaineActionAComplete($cas),
             self::AValider => 'Vérifier les pièces, relire le brouillon, puis l\'envoyer à Lift.',
             self::ChezLift => $this->prochaineActionChezLift($cas),
-            self::Atelier => $cas->statut === StatutCas::Pret
-                ? 'Prévenir le client : son matériel est prêt.'
-                : 'Diagnostic / réparation en cours à l\'atelier.',
+            self::Atelier => match (true) {
+                $cas->statut === StatutCas::Pret => 'Prévenir le client : son matériel est prêt.',
+                $cas->statut === StatutCas::Atelier => 'Diagnostic / réparation en cours à l\'atelier.',
+                // Pas encore à l'atelier, et pourtant dans cette file : une demande commerciale.
+                default => 'Demande commerciale : y répondre (devis, prix, commande), puis clore le dossier.',
+            },
             self::Clos => $cas->categorieEffective()->suivie()
                 ? 'Dossier clos. Rien à faire.'
                 : 'Classé hors SAV. Rien à faire — reclassez-le s\'il s\'agit bien d\'une demande.',
@@ -195,13 +212,35 @@ enum VueDossier: string implements HasColor, HasLabel
         );
     }
 
+    /**
+     * Chez Lift, « attendre » n'est vrai que la moitié du temps. Du plus pressé
+     * au moins pressé : ils vont fermer le ticket, ils nous demandent quelque
+     * chose, ils ont terminé, ils ont écrit, ou — enfin — on attend.
+     */
     private function prochaineActionChezLift(Cas $cas): string
     {
-        if ($cas->reponse_lift_le !== null) {
-            return "Lift a répondu le {$cas->reponse_lift_le->format('d/m/Y')}. Traiter leur réponse.";
+        $etat = $cas->etatLift();
+        $le = $cas->statut_lift_le?->format('d/m/Y');
+
+        if ($etat === EtatLift::ClotureImminente) {
+            return "Lift ferme ce ticket sous 24 h (prévenu le {$le}). Leur répondre pour le garder ouvert — sinon, rien à faire.";
         }
 
-        return $cas->ticket_lift === null
+        if (filled($cas->lift_attend)) {
+            return "Lift attend de nous : {$cas->lift_attend}";
+        }
+
+        if ($etat?->termine()) {
+            $verbe = $etat === EtatLift::Resolu ? 'résolu' : 'fermé';
+
+            return "Lift a {$verbe} le ticket le {$le}. Appliquer leur solution, puis clore le dossier ou le passer à l'atelier.";
+        }
+
+        if ($cas->reponse_lift_le !== null) {
+            return "Lift a répondu le {$cas->reponse_lift_le->format('d/m/Y')}. Lire leur message, puis marquer la réponse comme traitée.";
+        }
+
+        return blank($cas->ticket_lift)
             ? 'Envoyé à Lift. En attente de leur accusé et du n° de ticket.'
             : "Ticket Lift #{$cas->ticket_lift} ouvert. En attente de leur réponse.";
     }

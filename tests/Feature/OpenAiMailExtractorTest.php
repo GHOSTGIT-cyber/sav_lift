@@ -48,7 +48,7 @@ class OpenAiMailExtractorTest extends TestCase
     {
         Http::fake(['*' => Http::response($this->reponse($this->jsonExtraction([
             'produit' => 'batterie', 'modele' => 'Lift4', 'mhs' => 'MHS-123456',
-            'sales_order' => 'SO-98765', 'date_achat' => '12/03/2025',
+            'sales_order' => 'SO-98765', 'date_achat' => '12/03/2025', 'telephone' => '06 12 34 56 78',
             'contexte' => 'choc puis plus de charge', 'urgent' => true,
         ])))]);
 
@@ -58,6 +58,7 @@ class OpenAiMailExtractorTest extends TestCase
             'mhs' => 'MHS-123456',
             'sales_order' => 'SO-98765',
             'date_achat' => '12/03/2025',
+            'telephone' => '06 12 34 56 78',
             'contexte' => 'choc puis plus de charge',
             'urgent' => true,
         ], $this->extractor()->extract('Ma batterie Lift4, MHS-123456, achetée le 12/03/2025, ne charge plus après un choc.'));

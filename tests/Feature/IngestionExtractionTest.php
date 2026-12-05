@@ -54,7 +54,8 @@ class IngestionExtractionTest extends TestCase
         $cas = Cas::sole();
         $this->assertSame('batterie', $cas->produit);
         $this->assertSame('MHS-42', $cas->numero_serie);
-        Http::assertSentCount(1);
+        // Deux appels : l'extraction, puis le tri (nature de la demande).
+        Http::assertSentCount(2);
 
         // Enrichi, mais pas encore actionnable : il manque les pièces que seul le
         // client peut fournir (photo de l'étiquette, photos du défaut, facture).

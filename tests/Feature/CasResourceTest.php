@@ -171,7 +171,7 @@ class CasResourceTest extends TestCase
         }
     }
 
-    public function test_la_table_est_triee_par_date_de_creation_decroissante(): void
+    public function test_a_activite_egale_le_dossier_le_plus_recent_passe_devant(): void
     {
         $ancien = Cas::create(['client_nom' => 'Ancien', 'created_at' => now()->subDay()]);
         $recent = Cas::create(['client_nom' => 'Récent', 'created_at' => now()]);

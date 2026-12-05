@@ -2,6 +2,7 @@
 
 namespace App\Services\Mail;
 
+use App\Enums\CategorieDossier;
 use App\Enums\DirectionMessage;
 use App\Enums\StatutCas;
 use App\Mail\BrouillonLiftMail;
@@ -38,6 +39,13 @@ class EnvoiLift
      */
     public function empechement(Cas $cas): ?string
     {
+        // Avant tout le reste : un devis ou une étiquette d'expédition ne se
+        // transmet pas au support de Lift. La dispense de pièces qui vaut pour ces
+        // dossiers (RegleCompletude::exempte) ne doit jamais valoir feu vert.
+        if (in_array($cas->categorieEffective(), [CategorieDossier::Commercial, CategorieDossier::HorsSav], true)) {
+            return sprintf('Ce dossier est classé « %s » : il ne se transmet pas à Lift.', $cas->categorieEffective()->getLabel());
+        }
+
         if (blank($cas->brouillon_lift)) {
             return 'Aucun brouillon. Générez-le d\'abord.';
         }

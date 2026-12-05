@@ -3,10 +3,12 @@
 namespace App\Filament\Resources\Cas\Pages;
 
 use App\Filament\Resources\Cas\CasResource;
+use App\Filament\Resources\Cas\Tables\CasTable;
 use App\Models\Cas;
 use App\Services\Ia\ExtractionException;
 use App\Services\Ia\RedacteurLift;
 use App\Services\Ia\ServiceExtraction;
+use App\Services\Ia\ServicePointLift;
 use App\Services\Mail\EnvoiLift;
 use App\Services\Mail\NotificateurClient;
 use Filament\Actions\Action;
@@ -25,7 +27,11 @@ class EditCas extends EditRecord
         return [
             $this->envoyerALift(),
             $this->relancerClient(),
+            // Les deux gestes de la file « Chez Lift », les mêmes que sur la ligne.
+            CasTable::reponseTraitee()->after(fn () => $this->fillForm()),
+            CasTable::clore()->after(fn () => $this->fillForm()),
             $this->genererBrouillon(),
+            $this->refaireLePoint(),
             $this->reextraire(),
             DeleteAction::make(),
         ];
@@ -149,6 +155,24 @@ class EditCas extends EditRecord
                     ->status('success')
                     ->body('À relire. Rien n\'a été envoyé.')
                     ->send();
+            });
+    }
+
+    /** Redemande à l'IA le point sur le fil Lift : où on en est, ce qu'ils attendent. */
+    private function refaireLePoint(): Action
+    {
+        return Action::make('point_lift')
+            ->label('Refaire le point Lift (IA)')
+            ->icon(Heroicon::OutlinedSparkles)
+            ->color('gray')
+            ->visible(fn (Cas $record): bool => filled($record->ticket_lift) && app(ServicePointLift::class)->estConfigure())
+            ->action(function (Cas $record): void {
+                $fait = app(ServicePointLift::class)->pourCas($record);
+                $this->fillForm();
+
+                $fait
+                    ? Notification::make()->title('Point Lift refait')->status('success')->body('À vérifier dans le fil avant d\'agir.')->send()
+                    : Notification::make()->title('Point Lift non refait')->status('warning')->body('L\'IA n\'a pas répondu. Voir les journaux.')->send();
             });
     }
 

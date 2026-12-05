@@ -3,6 +3,7 @@
 namespace App\Services\Dossier;
 
 use App\Enums\CategorieDossier;
+use App\Enums\StatutCas;
 use App\Models\Cas;
 
 /**
@@ -117,7 +118,11 @@ final class RegleCompletude
      */
     public static function exempte(Cas $cas): bool
     {
-        if (filled($cas->ticket_lift)) {
+        // Avec ou sans ticket : un dossier envoyé à Lift — par le bouton, ou par un
+        // mail que l’équipe leur a écrit en nous mettant en copie — attend leur
+        // accusé, pas des photos du client.
+        if (filled($cas->ticket_lift)
+            || in_array($cas->statut, [StatutCas::EnvoyeLift, StatutCas::AttenteLift], true)) {
             return true;
         }
 

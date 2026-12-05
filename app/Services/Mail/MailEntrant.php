@@ -42,6 +42,8 @@ final readonly class MailEntrant
         public ?string $autoSubmitted,
         public ?string $precedence,
         public array $piecesJointes,
+        /** L’en-tête `List-Unsubscribe` : présent sur tout envoi de masse, jamais sur un mail écrit à la main. */
+        public ?string $listUnsubscribe = null,
     ) {}
 
     public static function depuis(MailImap $mail): self
@@ -68,6 +70,7 @@ final readonly class MailEntrant
             autoSubmitted: self::nettoyer(self::entete($mail, 'auto_submitted')),
             precedence: self::nettoyer(self::entete($mail, 'precedence')),
             piecesJointes: array_values($mail->getAttachments()->all()),
+            listUnsubscribe: self::nettoyer(self::entete($mail, 'list_unsubscribe')),
         );
     }
 

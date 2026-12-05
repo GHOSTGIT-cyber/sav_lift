@@ -24,6 +24,10 @@ final class TicketLift
         '/\bticket\s*[#nº°]?\s*(\d{3,10})\b/iu',
         '/\brequest\s*[#(]\s*(\d{3,10})\b/iu',
         '/[(\[]#(\d{3,10})[)\]]/',
+        // Le lien vers le portail (« …zendesk.com/hc/requests/89931 ») : c'est le
+        // seul endroit où l'enquête de satisfaction cite le ticket. Sans lui,
+        // chaque enquête ouvrait un dossier orphelin.
+        '/\/requests\/(\d{3,10})\b/',
     ];
 
     /** Le n° de ticket (chiffres seuls), ou null. L'objet prime sur le corps. */

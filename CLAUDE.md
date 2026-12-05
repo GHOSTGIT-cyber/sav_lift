@@ -22,7 +22,8 @@ Entité centrale : **Cas** (dossier SAV) — dont : `contexte`, `urgent`, `compl
 `extrait_le`/`extraction_erreur` (extraction IA, Bloc 2) ; `brouillon_lift`/`brouillon_lift_le`,
 `statut_lift`, `ticket_lift` (Bloc 3) ; `date_achat`, les trois pièces tri-état
 `photo_etiquette`/`preuve_achat`/`photos_defaut`, et les dates `relance_client_le`,
-`envoye_lift_le`, `reponse_lift_le`, `client_avise_lift_le` (Bloc 4).
+`envoye_lift_le`, `reponse_lift_le`, `client_avise_lift_le` (Bloc 4) ; le suivi Zendesk `titre_lift`,
+`statut_lift_le`, `point_lift`, `lift_attend`, `point_lift_le`.
 Autour : **Message** (emails entrants/sortants, dédup par Message-ID + threading),
 **PieceJointe**, puis **Piece**, **Devis**.
 
@@ -60,7 +61,9 @@ chaque pièce jointe qui entre ou sort (`PieceJointe::booted`).
 
 ### Mails au client (Bloc 4) — `App\Services\Mail\NotificateurClient`
 Deux mails, et deux seulement :
-1. **Accusé de réception**, envoyé **après l'extraction IA** — le seul mail automatique. Sa liste à
+1. **Accusé de réception**, envoyé **après l'extraction IA puis le tri IA** — le seul mail automatique.
+   Il ne part **que pour une demande SAV** (nature Garantie Lift ou Atelier, présumée comprise) :
+   ni pour un devis, ni pour une étiquette d'expédition, ni pour un mail que l'équipe adresse à Lift. Sa liste à
    puces est **générée** depuis les exigences manquantes : on ne redemande jamais ce que le client
    vient de fournir. Dossier déjà complet ⇒ pas de liste, on annonce la transmission. Sert aussi de
    **relance** (bouton sur la fiche).
@@ -79,9 +82,34 @@ partenaires** : n° de ticket → référence `SAV-AAAA-NNNN` dans l'objet (forc
 
 - Les gardes anti-robot de l'ingestion **laissent passer les partenaires** : l'accusé de Zendesk *est*
   une auto-réponse, et c'est lui qui porte le n° de ticket.
-- **Le n° de ticket est le seul signal qui fait avancer le statut** (`App\Support\TicketLift`). Une
-  notification Zendesk sans ticket ne pousse pas un dossier « Chez Lift » — elle ne fait que dater
-  `reponse_lift_le` (« Lift a répondu, à traiter »).
+- **Le n° de ticket est le seul signal qui fait avancer le statut** quand c'est Lift qui écrit
+  (`App\Support\TicketLift`). Une notification Zendesk sans ticket ne pousse pas un dossier « Chez
+  Lift ».
+- **Un mail ADRESSÉ à Lift constate l'envoi** (`IngesteurMail::constaterEnvoiALift`). L'équipe et les
+  revendeurs ouvrent leurs tickets en écrivant à help@liftfoils.com, sav@ en copie : le dossier passe
+  « Envoyé à Lift » sans accusé ni avis au client (personne ici n'a rien transmis).
+- **Envois de masse écartés** : tout mail portant `List-Unsubscribe` est ignoré, partenaires compris
+  (les lettres d'information de Lift ouvraient un dossier chacune).
+
+#### Lecture des mails Zendesk — `App\Support\MailZendesk`, `App\Services\Dossier\SuiviLift`
+Leurs mails suivent six gabarits fixes (accusé, « New Update », « Wrapping up », « Solved », « Closing
+out », enquête de satisfaction). On en tire, sans IA : le **titre** du ticket (`titre_lift`) et son
+**état** (`statut_lift`, enum `App\Enums\EtatLift` : ouvert · répondu · fermeture sous 24 h · résolu ·
+fermé), daté par `statut_lift_le`. L'état est une **information** : un ticket « Résolu » ne clôt pas le
+dossier, un humain le fait (bouton « Clore », proposé à ce moment-là).
+
+- `reponse_lift_le` = « Lift a écrit, personne n'a dit c'est vu ». Daté par tout mail à lire (ni
+  l'accusé, ni l'enquête), remis à null par le bouton **« Réponse traitée »** — qui efface aussi
+  `lift_attend` : notre réponse part de sav@ et ne repasse pas par la relève.
+- Une enquête de satisfaction rejoint son ticket (n° lu dans le lien `…/hc/requests/N`) ; orpheline,
+  elle est ignorée. Une réponse d'un tiers dont l'**objet** suit le gabarit Zendesk rejoint le ticket.
+- Un ticket ouvert hors du fil rejoint le mail qui l'a ouvert quand son titre en est l'objet
+  (`App\Services\Dossier\FusionDossiers`, critères stricts, un seul candidat).
+- **Point Lift par IA** (`AnalysteLift` / `ServicePointLift`) : à chaque mail d'agent, un résumé en
+  français (`point_lift`) et ce que Lift attend de nous (`lift_attend`, null s'ils n'attendent rien).
+  Il résume, il ne décide pas ; les n° sont recopiés à l'identique ou omis.
+- **Rattrapage** : `php artisan sav:suivi-lift [--simuler] [--ia]` rejoue les mails déjà en base
+  (orphelins recollés, envois manuels constatés, états relus). N'envoie rien, rejouable.
 
 ### Les 5 vues (Bloc 4) — `App\Enums\VueDossier`
 L'UI n'expose **que** ces cinq files : **À compléter · À valider · Chez Lift · Atelier · Clos**, avec
@@ -89,6 +117,13 @@ compteur (onglets de la liste + widget d'accueil). Un statut = une action attend
 **est** l'instruction. Les 7 statuts internes (`StatutCas`) restent plus fins et s'y projettent — la
 projection est exhaustive, aucun dossier ne peut se cacher. `VueDossier::de()` (PHP) et
 `VueDossier::filtrer()` (SQL) doivent toujours concorder : c'est testé.
+
+**Chaque file a ses colonnes** (`CasTable`) : « Ce qui manque » avant l'envoi, l'état du ticket et ce
+que Lift attend dans « Chez Lift ». Sous chaque référence, le **sujet** du dossier (`Cas::sujet()` :
+titre du ticket, sinon objet du premier mail). L'accueil ajoute, sous les cinq compteurs, la liste
+**« À faire en premier »** (`App\Filament\Widgets\AFaireEnPremier`) : ce n'est pas une sixième vue, chaque
+ligne appartient à l'une des cinq. La règle est `Cas::priorite()` (PHP) et `scopePrioritaires` (SQL),
+qui doivent concorder — c'est testé, comme `VueDossier`.
 
 ### Couche IA (Blocs 2 & 3)
 Deux fournisseurs, choisis par `SAV_IA_FOURNISSEUR` (config `sav.ia`) :
@@ -98,7 +133,8 @@ Deux fournisseurs, choisis par `SAV_IA_FOURNISSEUR` (config `sav.ia`) :
   (modèles gratuits), Groq, xAI Grok. Clé `SAV_IA_CLE`.
 
 **Une seule classe touche le fournisseur** : `App\Services\Ia\ClientIa`, utilisée par
-`OpenAiMailExtractor` (extraction, verbatim-ou-null), `TrieurDossier` (tri) et `RedacteurLift`
+`OpenAiMailExtractor` (extraction, verbatim-ou-null), `TrieurDossier` (tri, lancé à l'ouverture de
+chaque dossier via `ServiceTri`), `AnalysteLift` (point sur un fil Lift) et `RedacteurLift`
 (brouillon EN, jamais envoyé auto). Elle rend toujours un texte, ou une `ExtractionException`.
 Côté Claude : ni `temperature` ni `response_format` (refusés / propres à OpenAI), et le plafond
 de tokens des appelants est ignoré (le raisonnement de Claude compte dedans). Le SDK passe par la

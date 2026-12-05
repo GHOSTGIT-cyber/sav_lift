@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\CategorieDossier;
 use App\Enums\DirectionMessage;
 use App\Enums\StatutCas;
 use App\Mail\BrouillonLiftMail;
@@ -106,6 +107,28 @@ class EnvoiLiftTest extends TestCase
         } finally {
             Mail::assertNothingSent();
             $this->assertSame(StatutCas::Nouveau, $cas->refresh()->statut);
+        }
+    }
+
+    /**
+     * Une demande commerciale est dispensée de pièces, donc « complète » : ce
+     * n'est pas pour autant un dossier à transmettre. Sans ce verrou, un devis
+     * pouvait partir au support de Lift en deux clics.
+     */
+    public function test_un_devis_ou_un_mail_hors_sav_ne_part_jamais_chez_lift(): void
+    {
+        foreach ([CategorieDossier::Commercial, CategorieDossier::HorsSav] as $nature) {
+            $cas = $this->dossierPret(['reference' => 'SAV-2026-9'.$nature->value, 'categorie' => $nature]);
+
+            $this->assertStringContainsString('ne se transmet pas à Lift', (string) app(EnvoiLift::class)->empechement($cas));
+
+            try {
+                app(EnvoiLift::class)->envoyer($cas);
+                $this->fail('L\x27envoi aurait dû être refusé.');
+            } catch (RuntimeException) {
+                Mail::assertNothingSent();
+                $this->assertSame(StatutCas::Nouveau, $cas->refresh()->statut);
+            }
         }
     }
 

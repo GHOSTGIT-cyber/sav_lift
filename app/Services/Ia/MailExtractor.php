@@ -21,6 +21,7 @@ interface MailExtractor
      *     mhs: ?string,
      *     sales_order: ?string,
      *     date_achat: ?string,
+     *     telephone: ?string,
      *     contexte: ?string,
      *     urgent: bool,
      * }

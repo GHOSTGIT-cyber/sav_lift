@@ -2,13 +2,20 @@
 
 namespace App\Services\Mail;
 
+use App\Enums\CategorieDossier;
 use App\Enums\DirectionMessage;
+use App\Enums\EtatLift;
 use App\Enums\StatutCas;
 use App\Models\Cas;
 use App\Models\Message;
 use App\Models\PieceJointe;
+use App\Services\Dossier\FusionDossiers;
 use App\Services\Dossier\IdentifieClient;
+use App\Services\Dossier\SuiviLift;
 use App\Services\Ia\ServiceExtraction;
+use App\Services\Ia\ServicePointLift;
+use App\Services\Ia\ServiceTri;
+use App\Support\MailZendesk;
 use App\Support\NomFichier;
 use App\Support\Partenaires;
 use App\Support\SujetMail;
@@ -42,6 +49,8 @@ class IngesteurMail
     public function __construct(
         private readonly ServiceExtraction $extraction,
         private readonly NotificateurClient $notificateur,
+        private readonly ServicePointLift $pointLift,
+        private readonly ServiceTri $tri,
     ) {}
 
     /**
@@ -119,11 +128,33 @@ class IngesteurMail
                 return ResultatIngestion::Rattache;
             }
 
+            $this->constaterEnvoiALift($cas, $mail);
+
+            // Dans le fil d'un ticket Lift, ce qui change n'est plus le matériel du
+            // client mais l'état de la conversation : c'est le point qu'on refait.
+            if (filled($cas->ticket_lift)) {
+                $this->pointLift->pourCas($cas->refresh());
+
+                return ResultatIngestion::Rattache;
+            }
+
             // Une réponse du client peut apporter l'info qui manquait (le MHS, la
             // facture) : on ré-extrait pour compléter le dossier (sans écrasement).
             $this->extraction->pourCas($cas);
 
             return ResultatIngestion::Rattache;
+        }
+
+        // Une enquête de satisfaction, une notification de compte ou un message
+        // d’absence de Lift qu’on ne sait rattacher à rien n’est pas un dossier :
+        // ni demande, ni réponse. (Rattachable, elle rejoint son fil plus haut.)
+        if ($partenaire && MailZendesk::lire($mail->subject, $this->corpsPourLift($mail))->silencieux) {
+            Log::info('Notification Lift sans dossier : ignorée', [
+                'message_id' => $mail->messageId,
+                'sujet' => $mail->subject,
+            ]);
+
+            return ResultatIngestion::Ignore;
         }
 
         $cas = $this->enregistrer($mail, null);
@@ -150,7 +181,24 @@ class IngesteurMail
         // redemanderait des pièces déjà fournies dans le mail qu'on vient de lire.
         $this->extraction->pourCas($cas);
 
-        $this->notificateur->accuserReception($cas->refresh(), $mail->messageId);
+        // Le tri vient ensuite : de quoi s'agit-il, et qui est le client ? Il
+        // propose (l'humain corrige d'un clic), mais il propose AVANT l'accusé —
+        // c'est lui qui évite d'écrire « il nous manque vos photos » à quelqu'un
+        // qui demandait un devis ou transmettait une étiquette d'expédition.
+        $this->tri->pourCas($cas->refresh());
+
+        $cas->refresh();
+
+        if ($this->constaterEnvoiALift($cas, $mail)) {
+            return ResultatIngestion::NouveauDossier;
+        }
+
+        // L'accusé réclame les pièces d'un dossier SAV : il n'a de sens que pour
+        // une demande SAV. Une nature incertaine reste présumée « Atelier » — donc
+        // accusée, comme avant.
+        if (in_array($cas->categorieEffective(), [CategorieDossier::GarantieLift, CategorieDossier::Atelier], true)) {
+            $this->notificateur->accuserReception($cas, $mail->messageId);
+        }
 
         return ResultatIngestion::NouveauDossier;
     }
@@ -163,36 +211,79 @@ class IngesteurMail
      * **Le n° de ticket est le seul signal qui fait avancer le statut.** Il est
      * la preuve que le dossier est bel et bien ouvert chez eux — y compris si
      * Nico leur a écrit à la main, sans passer par le bouton. Tout autre mail de
-     * Lift ne fait que dater `reponse_lift_le` : « ils ont répondu, à traiter ».
+     * Lift ne fait que renseigner : l'état et le titre de leur ticket, et
+     * `reponse_lift_le` — « ils ont répondu, à traiter ».
      * Sans cette règle, n'importe quelle notification Zendesk égarée pousserait
      * un dossier « Chez Lift » alors qu'il n'y est jamais allé.
      */
     private function suivreLift(Cas $cas, MailEntrant $mail): void
     {
-        $ticket = TicketLift::numero($mail->subject, $mail->bodyText);
-        $ouverture = $ticket !== null && blank($cas->ticket_lift);
+        // La lecture elle-même vit dans SuiviLift : le rattrapage de
+        // l’historique (`sav:suivi-lift`) doit lire un mail exactement comme ici.
+        $lu = SuiviLift::appliquer($cas, $mail->subject, $this->corpsPourLift($mail), $mail->receivedAt);
 
-        $maj = [];
-
-        if ($ouverture) {
-            $maj['ticket_lift'] = $ticket;
-            $maj['statut'] = StatutCas::AttenteLift;
-        } else {
-            $maj['reponse_lift_le'] = $mail->receivedAt;
-
-            // Leur accusé nous était déjà parvenu : ce mail-ci est une réponse.
-            if ($cas->statut === StatutCas::EnvoyeLift) {
-                $maj['statut'] = StatutCas::AttenteLift;
-            }
+        // Un agent a écrit quelque chose : on demande à l’IA de faire le point
+        // sur le fil (ce que Lift a dit, ce qu’ils attendent de nous). Ni un
+        // accusé ni une enquête ne valent un appel.
+        // Le ticket vient d'apprendre son titre : c'est l'objet du mail qui l'a
+        // ouvert. Si ce mail a son propre dossier (l'équipe a écrit à Lift, et
+        // Zendesk a répondu hors du fil), les deux n'en font plus qu'un.
+        if ($cas->wasChanged('titre_lift')) {
+            $cas = FusionDossiers::rapprocher($cas);
         }
 
-        $cas->forceFill($maj)->save();
+        if (! $lu->silencieux && $lu->etat !== EtatLift::Ouvert) {
+            $this->pointLift->pourCas($cas->refresh());
+        }
+    }
 
-        Log::info('Dossier mis à jour par un mail de Lift', [
-            'cas' => $cas->reference,
-            'ticket_lift' => $cas->ticket_lift,
-            'statut' => $cas->statut->value,
-        ]);
+    /**
+     * Ce mail a-t-il été adressé à Lift ? Alors le dossier y est : on le constate.
+     *
+     * L'équipe n'ouvre pas ses tickets par l'outil. Elle écrit à help@liftfoils.com
+     * depuis sa propre boîte, sav@ en copie — et les revendeurs font de même. Ces
+     * mails ouvraient un dossier « À compléter » qui réclamait au client des
+     * photos que Lift avait déjà : douze dossiers sur la vraie boîte.
+     *
+     * Ce n'est pas un mail DE Lift (dont seul le n° de ticket fait foi) : c'est
+     * un mail À Lift, et il prouve à lui seul que la demande leur est parvenue.
+     * Leur accusé, en répondant dans ce fil, apportera le ticket.
+     *
+     * Le client n'est pas avisé : personne ici n'a rien « transmis » — il était
+     * en copie du mail, ou il en est l'auteur. `client_avise_lift_le` est donc
+     * posé d'office, à la date du mail.
+     */
+    private function constaterEnvoiALift(Cas $cas, MailEntrant $mail): bool
+    {
+        if (! in_array($cas->statut, [StatutCas::Nouveau, StatutCas::AttenteClient], true)) {
+            return false;
+        }
+
+        $versLift = collect($mail->participants)->contains(fn (string $adresse): bool => Partenaires::est($adresse));
+
+        if (! $versLift) {
+            return false;
+        }
+
+        $cas->forceFill([
+            'statut' => StatutCas::EnvoyeLift,
+            'envoye_lift_le' => $mail->receivedAt,
+            'client_avise_lift_le' => $cas->client_avise_lift_le ?? $mail->receivedAt,
+        ])->save();
+
+        Log::info('Dossier constaté chez Lift : mail adressé à Lift', ['cas' => $cas->reference]);
+
+        return true;
+    }
+
+    /**
+     * Le corps où chercher le n° de ticket : le texte, à défaut le HTML **brut**.
+     * Brut, parce que l’enquête de satisfaction ne cite son ticket que dans
+     * l’adresse d’un lien — que `strip_tags` ferait disparaître.
+     */
+    private function corpsPourLift(MailEntrant $mail): ?string
+    {
+        return filled($mail->bodyText) ? $mail->bodyText : $mail->bodyHtml;
     }
 
     /**
@@ -213,6 +304,16 @@ class IngesteurMail
 
         if ($mail->fromEmail === Str::lower((string) config('sav.mailbox'))) {
             return 'expéditeur = la boîte SAV elle-même';
+        }
+
+        // Un mail qui propose de se désabonner est un envoi de masse — jamais une
+        // demande, jamais une réponse. Contrôlé AVANT le passe-droit des
+        // partenaires, et c’est le but : Lift nous envoie aussi ses lettres
+        // d’information (« Black Friday… »), et chacune ouvrait un dossier. Relevé
+        // sur la vraie boîte : les 20 lettres portaient cet en-tête, aucune des
+        // notifications de leur Zendesk ne le portait.
+        if (filled($mail->listUnsubscribe)) {
+            return 'envoi de masse (en-tête List-Unsubscribe)';
         }
 
         if ($this->estPartenaire($mail->fromEmail)) {
@@ -265,9 +366,20 @@ class IngesteurMail
             return $cas;
         }
 
-        return $this->estPartenaire($mail->fromEmail)
-            ? $this->casDuPartenaire($mail)
-            : $this->casDuMemeExpediteur($mail);
+        if ($this->estPartenaire($mail->fromEmail)) {
+            return $this->casDuPartenaire($mail);
+        }
+
+        // Un client ou un collègue qui répond à une notification de Zendesk garde
+        // son objet, gabarit compris : « RE: [Lift Foils] Ticket #900230 - … ». Ce
+        // gabarit-là ne s'invente pas — le n° désigne bien un ticket Lift.
+        $ticket = MailZendesk::ticketDeLObjet($mail->subject);
+
+        if ($ticket !== null && $cas = Cas::where('ticket_lift', $ticket)->first()) {
+            return $cas;
+        }
+
+        return $this->casDuMemeExpediteur($mail);
     }
 
     /**
@@ -286,7 +398,7 @@ class IngesteurMail
      */
     private function casDuPartenaire(MailEntrant $mail): ?Cas
     {
-        $ticket = TicketLift::numero($mail->subject, $mail->bodyText);
+        $ticket = TicketLift::numero($mail->subject, $this->corpsPourLift($mail));
 
         // (2) Le n° de ticket, quand on le connaît déjà : le repère le plus sûr.
         // Un n° inconnu ne disqualifie pas le mail — le tout premier accusé de

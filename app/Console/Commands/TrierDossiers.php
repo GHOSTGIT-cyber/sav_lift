@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\Cas;
 use App\Services\Ia\ExtractionException;
+use App\Services\Ia\ServiceTri;
 use App\Services\Ia\TrieurDossier;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
@@ -26,7 +27,7 @@ class TrierDossiers extends Command
 
     protected $description = 'Classe les dossiers SAV par IA : garantie Lift / atelier / commercial / hors SAV.';
 
-    public function handle(TrieurDossier $trieur): int
+    public function handle(TrieurDossier $trieur, ServiceTri $service): int
     {
         if (! $trieur->estConfigure()) {
             $this->components->error('Aucune clé IA configurée (SAV_IA_CLE) : tri impossible.');
@@ -76,7 +77,7 @@ class TrierDossiers extends Command
                 $compteurs['classés']++;
             }
 
-            if (! $simule && $this->appliquer($cas, $tri)) {
+            if (! $simule && $service->appliquer($cas, $tri)) {
                 $compteurs['clients retrouvés']++;
             }
         }
@@ -90,37 +91,6 @@ class TrierDossiers extends Command
         }
 
         return self::SUCCESS;
-    }
-
-    /**
-     * Écrit le résultat — sans jamais écraser ce qu'un humain a déjà posé.
-     *
-     * @param  array<string, mixed>  $tri
-     * @return bool true si un client a été identifié au passage.
-     */
-    private function appliquer(Cas $cas, array $tri): bool
-    {
-        $clientTrouve = false;
-
-        if ($tri['categorie'] !== null) {
-            $cas->categorie = $tri['categorie'];
-        }
-
-        if (blank($cas->client_email) && $tri['client_email'] !== null) {
-            $cas->client_email = $tri['client_email'];
-            $clientTrouve = true;
-        }
-
-        $cas->client_nom ??= $tri['client_nom'];
-        $cas->produit ??= $tri['produit'];
-        $cas->modele ??= $tri['modele'];
-        $cas->numero_serie ??= $tri['mhs'];
-        $cas->sales_order ??= $tri['sales_order'];
-        $cas->urgent = $cas->urgent || $tri['urgent'];
-
-        $cas->save();
-
-        return $clientTrouve;
     }
 
     /** @param  array<string, mixed>  $tri */

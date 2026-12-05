@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Cas\Schemas;
 
 use App\Enums\CategorieDossier;
+use App\Enums\EtatLift;
 use App\Enums\StatutCas;
 use App\Models\Cas;
 use App\Services\Dossier\Exigence;
@@ -107,16 +108,29 @@ class CasForm
                     ]),
 
                 Section::make('Suivi Lift')
+                    ->description('Le n° de ticket, son titre et son état sont lus dans les mails du Zendesk de Lift. Le point est rédigé par l\'IA à chaque fois qu\'un agent écrit.')
                     ->columns(2)
                     ->schema([
+                        Placeholder::make('point_lift_affiche')
+                            ->label('Où on en est')
+                            ->columnSpanFull()
+                            ->content(fn (?Cas $record): HtmlString => static::pointLift($record))
+                            ->visible(fn (?Cas $record): bool => filled($record?->point_lift) || filled($record?->lift_attend)),
                         TextInput::make('ticket_lift')
                             ->label('Ticket Lift')
                             ->helperText('Capté automatiquement dans l\'accusé de Lift. Saisissable à la main s\'il manque.')
                             ->maxLength(255),
-                        TextInput::make('statut_lift')
-                            ->label('Statut chez Lift')
-                            ->placeholder('open / solved…')
+                        TextInput::make('titre_lift')
+                            ->label('Titre du ticket')
+                            ->helperText('Le nom que porte le ticket chez Lift.')
                             ->maxLength(255),
+                        Select::make('statut_lift')
+                            ->label('État du ticket chez Lift')
+                            ->options(EtatLift::class)
+                            ->placeholder('— (pas encore connu)')
+                            ->helperText(fn (?Cas $record): ?string => $record?->statut_lift_le
+                                ? 'D\'après leur mail du '.$record->statut_lift_le->format('d/m/Y à H:i').'.'
+                                : null),
                         TextInput::make('tracking')
                             ->label('Numéro de suivi')
                             ->maxLength(255),
@@ -220,6 +234,34 @@ class CasForm
         );
 
         return new HtmlString('<ul class="space-y-1">'.implode('', $lignes).'</ul>');
+    }
+
+    /**
+     * Le point sur le fil Lift : ce qu'ils attendent de nous d'abord — c'est la
+     * seule ligne qui appelle un geste —, le résumé ensuite.
+     */
+    private static function pointLift(?Cas $record): HtmlString
+    {
+        if ($record === null) {
+            return new HtmlString('—');
+        }
+
+        $html = '';
+
+        if (filled($record->lift_attend)) {
+            $html .= '<p class="font-semibold text-danger-600">Lift attend de nous : '.e($record->lift_attend).'</p>';
+        }
+
+        if (filled($record->point_lift)) {
+            $html .= '<p class="mt-1">'.e($record->point_lift).'</p>';
+        }
+
+        if ($record->point_lift_le !== null) {
+            $html .= '<p class="mt-1 text-xs text-gray-500">Point fait par l\'IA le '
+                .$record->point_lift_le->format('d/m/Y à H:i').' — à vérifier dans le fil avant d\'agir.</p>';
+        }
+
+        return new HtmlString($html);
     }
 
     private static function presomption(?bool $presumee): string
