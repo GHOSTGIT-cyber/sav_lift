@@ -91,10 +91,19 @@ projection est exhaustive, aucun dossier ne peut se cacher. `VueDossier::de()` (
 `VueDossier::filtrer()` (SQL) doivent toujours concorder : c'est testé.
 
 ### Couche IA (Blocs 2 & 3)
-Fournisseur **compatible OpenAI** (chat/completions) — OpenRouter (modèles gratuits) ou xAI Grok,
-piloté par la config `sav.ia`. **Une seule classe touche le fournisseur** : `App\Services\Ia\ClientIa`,
-utilisée par `OpenAiMailExtractor` (extraction, verbatim-ou-null) et `RedacteurLift` (brouillon EN).
-Clé en env uniquement ; sans clé, IA désactivée (dossiers créés, non enrichis).
+Deux fournisseurs, choisis par `SAV_IA_FOURNISSEUR` (config `sav.ia`) :
+- **`claude`** — Claude d'Anthropic, API Messages via le **SDK officiel** (`anthropic-ai/sdk`).
+  Clé `ANTHROPIC_API_KEY`, réglages `SAV_CLAUDE_*` (modèle, effort, plafond, timeout).
+- **`openai`** (défaut) — tout fournisseur **compatible OpenAI** (chat/completions) : OpenRouter
+  (modèles gratuits), Groq, xAI Grok. Clé `SAV_IA_CLE`.
+
+**Une seule classe touche le fournisseur** : `App\Services\Ia\ClientIa`, utilisée par
+`OpenAiMailExtractor` (extraction, verbatim-ou-null), `TrieurDossier` (tri) et `RedacteurLift`
+(brouillon EN, jamais envoyé auto). Elle rend toujours un texte, ou une `ExtractionException`.
+Côté Claude : ni `temperature` ni `response_format` (refusés / propres à OpenAI), et le plafond
+de tokens des appelants est ignoré (le raisonnement de Claude compte dedans). Le SDK passe par la
+pile HTTP de Laravel : `Http::fake()` couvre aussi Claude dans les tests.
+Clé en env uniquement ; sans clé pour le fournisseur actif, IA désactivée (dossiers créés, non enrichis).
 
 ### Instance de démonstration (voir `docs/demo.md`)
 Une **deuxième app Coolify**, publique, **sans mot de passe**, peuplée de dossiers fictifs — pour
@@ -115,16 +124,6 @@ Entretien : `php artisan sav:demo --reset` (refuse de tourner hors mode démo).
 `SAV_ENVOI_ACTIF` (défaut `false`) au-dessus de **tout** envoi, en un seul point
 (`App\Services\Mail\Expediteur`). À `false`, rien ne part : envoi simulé + journalisé — et le dossier
 **ne ment pas** : il ne se dit pas « envoyé à Lift » alors que rien n'est parti.
-
-### Couche IA (Blocs 2 & 3)
-Fournisseur **compatible OpenAI** (chat/completions) — OpenRouter (modèles gratuits) ou xAI Grok,
-piloté par la config `sav.ia`. **Une seule classe touche le fournisseur** : `App\Services\Ia\ClientIa`,
-utilisée par `OpenAiMailExtractor` (extraction, verbatim-ou-null) et `RedacteurLift` (brouillon EN,
-jamais envoyé auto). Clé en env uniquement ; sans clé, IA désactivée (dossiers créés, non enrichis).
-
-### Garde-fou d'envoi (Bloc 3-B)
-`SAV_ENVOI_ACTIF` (défaut `false`) au-dessus de **tout** envoi, en un seul point
-(`App\Services\Mail\Expediteur`). À `false`, rien ne part : envoi simulé + journalisé.
 
 ## Conventions techniques
 - Statuts internes `Cas` : `nouveau, attente_client, envoye_lift, attente_lift, atelier, pret, clos` (+ `urgent` en booléen). **L'UI, elle, n'expose que les 5 vues** (`VueDossier`).

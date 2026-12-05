@@ -38,6 +38,8 @@
         <env name="SAV_IA_CLE" value=""/>
         <env name="OPENROUTER_API_KEY" value=""/>
         <env name="GROQ_API_KEY" value=""/>
+        <env name="ANTHROPIC_API_KEY" value=""/>
+        <env name="SAV_IA_FOURNISSEUR" value="openai"/>
         <env name="IMAP_PASSWORD" value=""/>
         <env name="SAV_ENVOI_ACTIF" value="false"/>
         <env name="QUEUE_CONNECTION" value="sync"/>

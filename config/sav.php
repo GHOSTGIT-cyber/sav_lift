@@ -54,9 +54,15 @@ return [
     | Par défaut `false` : on n'envoie jamais tant que ce n'est pas activé
     | explicitement, feu vert humain donné.
     |
+    | Lu par filter_var et non par un cast (bool) : `(bool) "false"` vaut TRUE en
+    | PHP. Or une valeur peut arriver entre guillemets (variable « Literal » de
+    | Coolify, copier-coller d'un .env) : le cast aurait alors ouvert les envois.
+    | Ici, seule une valeur clairement vraie (true, 1, yes, on) active l'envoi ;
+    | tout le reste — faute de frappe comprise — le laisse fermé.
+    |
     */
 
-    'envoi_actif' => (bool) env('SAV_ENVOI_ACTIF', false),
+    'envoi_actif' => filter_var(env('SAV_ENVOI_ACTIF', false), FILTER_VALIDATE_BOOL),
 
     'imap' => [
 
@@ -191,9 +197,12 @@ return [
     | Order / contexte / urgence, en **verbatim ou null** — jamais inventé.
     | Isolée derrière App\Services\Ia\MailExtractor (point de bascule fournisseur).
     |
-    | Fournisseur : n'importe quelle API **compatible OpenAI** (chat/completions).
-    | Par défaut OpenRouter (offre des modèles gratuits) ; pour xAI Grok en direct,
-    | mettre SAV_IA_URL=https://api.x.ai/v1/chat/completions et SAV_IA_MODELE=grok-….
+    | Fournisseur, au choix (SAV_IA_FOURNISSEUR) :
+    |   - **claude** : Claude d'Anthropic (API Messages, SDK officiel) ;
+    |   - **openai** (défaut) : n'importe quelle API **compatible OpenAI**
+    |     (chat/completions). Par défaut OpenRouter (modèles gratuits) ; pour xAI
+    |     Grok en direct, SAV_IA_URL=https://api.x.ai/v1/chat/completions et
+    |     SAV_IA_MODELE=grok-….
     |
     | La clé n'est lue QUE via cette config, jamais en dur dans le code. Sans clé,
     | l'extraction est désactivée : la relève crée les dossiers sans les enrichir.
@@ -202,7 +211,46 @@ return [
 
     'ia' => [
 
-        'cle' => env('SAV_IA_CLE', env('OPENROUTER_API_KEY', env('GROQ_API_KEY'))),
+        // Quel protocole parle App\Services\Ia\ClientIa :
+        //   'claude' : Claude (Anthropic), via le SDK officiel — clé ANTHROPIC_API_KEY,
+        //              réglages dans la section `claude` ci-dessous ;
+        //   'openai' : tout fournisseur compatible OpenAI (OpenRouter, Groq, xAI) —
+        //              clé SAV_IA_CLE, réglages `url` / `modele` / `json_mode`.
+        'fournisseur' => env('SAV_IA_FOURNISSEUR', 'openai'),
+
+        // La clé du fournisseur ACTIF. C'est elle, et elle seule, qui décide si
+        // l'IA est branchée (ClientIa::estConfigure, ServiceExtraction).
+        'cle' => env('SAV_IA_FOURNISSEUR', 'openai') === 'claude'
+            ? env('ANTHROPIC_API_KEY')
+            : env('SAV_IA_CLE', env('OPENROUTER_API_KEY', env('GROQ_API_KEY'))),
+
+        // --- Claude (SAV_IA_FOURNISSEUR=claude) -------------------------------
+        'claude' => [
+
+            // Le modèle Claude le plus capable du moment. Au volume du SAV (quelques
+            // dizaines de dossiers par mois, trois appels chacun), la facture reste
+            // de l'ordre de quelques euros par mois. Moins cher, au prix d'un peu de
+            // finesse sur le tri : claude-sonnet-5-5, ou claude-haiku-5-5.
+            'modele' => env('SAV_CLAUDE_MODELE', 'claude-opus-5-5'),
+
+            // Profondeur de réflexion : low | medium | high | xhigh | max.
+            // `medium` suffit pour extraire, trier et rédiger un mail court ;
+            // `low` répond plus vite, `high` est plus soigneux.
+            'effort' => env('SAV_CLAUDE_EFFORT', 'medium'),
+
+            // Plafond PAR réponse, raisonnement compris (Claude réfléchit avant de
+            // répondre). On paie les tokens produits, pas le plafond.
+            'max_tokens' => (int) env('SAV_CLAUDE_MAX_TOKENS', 16000),
+
+            // Secondes. Le brouillon Lift est généré sur clic dans le panneau : à
+            // garder sous le max_execution_time de PHP.
+            'timeout' => (int) env('SAV_CLAUDE_TIMEOUT', 90),
+
+            // Nouvelles tentatives du SDK sur panne réseau, 5xx ou 429 passager.
+            'tentatives' => (int) env('SAV_CLAUDE_TENTATIVES', 2),
+        ],
+
+        // --- Compatible OpenAI (SAV_IA_FOURNISSEUR=openai) --------------------
 
         // Tout fournisseur parlant « chat/completions » convient. Repli tout prêt
         // si le gratuit d'OpenRouter se tarit — Groq, gratuit et généreux :
@@ -230,7 +278,7 @@ return [
         // Force une sortie JSON valide côté fournisseur (response_format). Débrayable
         // si un modèle gratuit ne le supporte pas : le prompt demande déjà du JSON
         // et le parsing est tolérant (fences Markdown, prose autour).
-        'json_mode' => (bool) env('SAV_IA_JSON_MODE', true),
+        'json_mode' => filter_var(env('SAV_IA_JSON_MODE', true), FILTER_VALIDATE_BOOL),
 
         // Attribution facultative envoyée à OpenRouter (en-têtes Referer/Title).
         'app_url' => env('SAV_IA_APP_URL', env('APP_URL', 'https://sav.efoilcotedazur.fr')),
@@ -272,7 +320,7 @@ return [
     'zendesk' => [
         'portail_url' => env('SAV_ZENDESK_PORTAIL', 'https://liftsupport.zendesk.com'),
         // Passera à true le jour où Lift fournit un token API (sync en lecture seule).
-        'sync_active' => (bool) env('SAV_ZENDESK_SYNC', false),
+        'sync_active' => filter_var(env('SAV_ZENDESK_SYNC', false), FILTER_VALIDATE_BOOL),
     ],
 
     /*
@@ -295,7 +343,7 @@ return [
 
     'demo' => [
 
-        'actif' => (bool) env('SAV_DEMO', false),
+        'actif' => filter_var(env('SAV_DEMO', false), FILTER_VALIDATE_BOOL),
 
         // Le compte sous lequel le visiteur est connecté d'office. Créé par
         // Database\Seeders\DemoSeeder ; sans mot de passe utilisable.
